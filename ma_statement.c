@@ -1959,14 +1959,17 @@ SQLRETURN MADB_PrepareBind(MADB_Stmt *Stmt, int RowNumber)
     }
     switch(ConciseType) {
     case SQL_C_WCHAR:
+    {
       /* In worst case for 2 bytes of UTF16 in result, we need 3 bytes of utf8.
           For ASCII  we need 2 times less(for 2 bytes of UTF16 - 1 byte UTF8,
           in other cases we need same 2 of 4 bytes. */
-      ArdRec->InternalBuffer=        (char *)MADB_CALLOC((size_t)((ArdRec->OctetLength)*1.5));
+      size_t clientBufferSize=       (size_t)((ArdRec->OctetLength+1)*1.5);
+      ArdRec->InternalBuffer=        (char*)MADB_CALLOC(clientBufferSize);
       Stmt->result[i].buffer=        ArdRec->InternalBuffer;
-      Stmt->result[i].buffer_length= (unsigned long)(ArdRec->OctetLength*1.5);
+      Stmt->result[i].buffer_length= (unsigned long)clientBufferSize;
       Stmt->result[i].buffer_type=   MYSQL_TYPE_STRING;
       break;
+    }
     case SQL_C_CHAR:
       Stmt->result[i].buffer=        DataPtr;
       Stmt->result[i].buffer_length= (unsigned long)ArdRec->OctetLength;
@@ -2276,10 +2279,33 @@ SQLRETURN MADB_FixFetchedValues(MADB_Stmt *Stmt, int RowNumber, MYSQL_ROW_OFFSET
         case SQL_C_WCHAR:
         {
           SQLLEN CharLen= *Stmt->result[i].length;
-          /* If app buffer len(ArdRec->OctetLength) == 0, we don't have to write there anything.
-           * Besides we had allocated buffer of 1. And if we try to calculate chars number based on the result string
-           * full length from *result[i].length, it can get reading past the end of allocated buffer.
-           */
+
+          /* The internal buffer was allocated based on the size of the application's buffer/column metadata, and thus the fetched
+           * value may have been truncated there, while length is the full length of the value. MADB_SetString needs the (whole)
+           * string, and its length, to evaluate the length of the result for the application. Reading *length bytes from the shorter
+           * buffer would read past its end. So we get the whole value. */
+          if (Stmt->result[i].buffer_length > 0 && *Stmt->result[i].length > Stmt->result[i].buffer_length)
+          {
+            char *NewBuf= (char*)MADB_REALLOC(ArdRec->InternalBuffer, (size_t)*Stmt->result[i].length + 1);
+
+            if (NewBuf == NULL)
+            {
+              FieldRc= MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
+              CALC_ALL_FLDS_RC(rc, FieldRc);
+              break;
+            }
+            ArdRec->InternalBuffer=        NewBuf;
+            Stmt->result[i].buffer=        NewBuf;
+            Stmt->result[i].buffer_length= (unsigned long)*Stmt->result[i].length + 1;
+
+            if (mysql_stmt_fetch_column(Stmt->stmt, &Stmt->result[i], i, 0))
+            {
+              FieldRc= MADB_SetNativeError(&Stmt->Error, SQL_HANDLE_STMT, Stmt->stmt);
+              CALC_ALL_FLDS_RC(rc, FieldRc);
+              break;
+            }
+          }
+          /* If app buffer len(ArdRec->OctetLength) == 0 */
           if (ArdRec->OctetLength)
           {
             CharLen= MADB_SetString(&Stmt->Connection->Charset, DataPtr, ArdRec->OctetLength/sizeof(SQLWCHAR), (char *)Stmt->result[i].buffer,
@@ -2296,8 +2322,8 @@ SQLRETURN MADB_FixFetchedValues(MADB_Stmt *Stmt, int RowNumber, MYSQL_ROW_OFFSET
           if (CharLen == 0 && *Stmt->result[i].length != 0 && Stmt->result[i].buffer == NULL)
           {
             CharLen= *Stmt->result[i].length;
+            //MbstrCharLen((char*)Stmt->result[i].buffer, *Stmt->result[i].length, Stmt->Connection->Charset.cs_info);
           }
-          /* Not quite right */
           *LengthPtr= CharLen*sizeof(SQLWCHAR);
         }
         break;
@@ -2414,9 +2440,9 @@ void ResetDescIntBuffers(MADB_Desc *Desc)
 SQLRETURN MADB_StmtFetch(MADB_Stmt *Stmt)
 {
   unsigned int     RowNum, j, rc;
-  SQLULEN          Rows2Fetch=  Stmt->Ard->Header.ArraySize, Processed, *ProcessedPtr= &Processed;
+  SQLULEN          Rows2Fetch= Stmt->Ard->Header.ArraySize, Processed, *ProcessedPtr= &Processed;
   MYSQL_ROW_OFFSET SaveCursor= NULL;
-  SQLRETURN        Result= SQL_SUCCESS, RowResult;
+  SQLRETURN        Result=    SQL_SUCCESS, RowResult;
   BOOL             Streaming= FALSE; /* Also means the lock has been obtained */
 
   MADB_CLEAR_ERROR(&Stmt->Error);
@@ -3270,8 +3296,8 @@ SQLRETURN MADB_StmtGetData(SQLHSTMT StatementHandle,
       if (IrdRec->InternalBuffer == NULL/* && Stmt->Lengths[Offset] == 0*/)
       {
         unsigned long FieldBufferLen = 0;
-        Bind.length = &FieldBufferLen;
-        Bind.buffer_type = MYSQL_TYPE_STRING;
+        Bind.length= &FieldBufferLen;
+        Bind.buffer_type= MYSQL_TYPE_STRING;
         /* Getting value's length to allocate the buffer */
         if (mysql_stmt_fetch_column(Stmt->stmt, &Bind, Offset, Stmt->CharOffset[Offset]))
         {
@@ -3279,7 +3305,7 @@ SQLRETURN MADB_StmtGetData(SQLHSTMT StatementHandle,
         }
         /* Adding byte for terminating null */
         ++FieldBufferLen;
-        if (!(ClientValue = (char *)MADB_CALLOC(FieldBufferLen)))
+        if (!(ClientValue= (char *)MADB_CALLOC(FieldBufferLen)))
         {
           return MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
         }
@@ -3300,10 +3326,9 @@ SQLRETURN MADB_StmtGetData(SQLHSTMT StatementHandle,
           /* Size in chars */
           CharLength= MbstrCharLen(ClientValue, Bind.length_value - Stmt->CharOffset[Offset],
             Stmt->Connection->Charset.cs_info);
-          /* MbstrCharLen gave us length in characters. For encoding of each character we might need
-             2 SQLWCHARs in case of UTF16, or 1 SQLWCHAR in case of UTF32 = 4 bytes in each case. Probably we need calcualate better
-             number of required SQLWCHARs */
-          ReqBuffOctetLen= (CharLength + 1)*4;
+          /* MbstrCharLen gives us now length in SQLWCHAR units - so we can have much better estimation
+             of how much buffer we need. */
+          ReqBuffOctetLen= (CharLength + 1)*sizeof(SQLWCHAR);
 
           if (BufferLength)
           {

@@ -1976,6 +1976,71 @@ ODBC_TEST(t_odbc502)
 }
 
 
+/* ODBC-515 WCHAR buffer shorter than the fetched string - both for the bound column and SQLGetData.
+   The data has to be truncated and null-terminated, and the length has to be the length of the whole string */
+ODBC_TEST(t_odbc515)
+{
+  SQLWCHAR a[4]; /* 3 characters + the terminating null */
+  SQLLEN   len, totalCharLen=20;
+  /* Expected pieces of '12345678901234567890', that SQLGetData returns with the 4 units buffer */
+  const SQLWCHAR Parts[][4]= {{'1','2','3','\0'},
+                             {'4','5','6','\0'},
+                             {'7','8','9','\0'},
+                             {'0','1','2','\0'},
+                             {'3','4','5','\0'},
+                             {'6','7','8','\0'},
+                             {'9','0','\0'} };
+  int      i;
+
+  /* The length of the string has to be longer than number of bytes in the buffer*1.5.
+     20 works for all DM's/SQLWCHAR lengths */
+  OK_SIMPLE_STMTW(wStmt, WW("SELECT '12345678901234567890'"));
+  CHECK_STMT_RC(wStmt, SQLBindCol(wStmt, 1, SQL_C_WCHAR, a, sizeof(a), &len));
+
+  EXPECT_STMT(wStmt, SQLFetch(wStmt), SQL_SUCCESS_WITH_INFO);
+  IS_WSTR(a, Parts[0], 4);
+  if (!iOdbc())
+  {
+    is_num(len, totalCharLen*sizeof(SQLWCHAR));
+  }
+  EXPECT_STMT(wStmt, SQLFetch(wStmt), SQL_NO_DATA);
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_UNBIND));
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_CLOSE));
+
+  /* 2) SQLGetData after the fetch, consecutive calls have to return the rest of the string by the parts */
+  OK_SIMPLE_STMTW(wStmt, WW("SELECT '12345678901234567890'"));
+  CHECK_STMT_RC(wStmt, SQLFetch(wStmt));
+
+  for (i= 0; i < sizeof(Parts)/sizeof(Parts[0]); ++i)
+  {
+    memset(a, 0xff, sizeof(a));
+    if (i < sizeof(Parts)/sizeof(Parts[0]) - 1)
+    {
+      EXPECT_STMT(wStmt, SQLGetData(wStmt, 1, SQL_C_WCHAR, a, sizeof(a), &len), SQL_SUCCESS_WITH_INFO);
+      if (!iOdbc() && i == 0)
+      {
+        /* The 1st call reports the length of the whole string */
+        is_num(len, totalCharLen*sizeof(SQLWCHAR));
+      }
+    }
+    else
+    {
+      /* The last piece fits into the buffer */
+      CHECK_STMT_RC(wStmt, SQLGetData(wStmt, 1, SQL_C_WCHAR, a, sizeof(a), &len));
+      if (!iOdbc())
+      {
+        is_num(len, (totalCharLen - i*(sizeof(a)/sizeof(SQLWCHAR) - 1))*sizeof(SQLWCHAR));
+      }
+    }
+    IS_WSTR(a, Parts[i], i < sizeof(Parts)/sizeof(Parts[0]) - 1 ? 4 : 3);
+  }
+  EXPECT_STMT(wStmt, SQLGetData(wStmt, 1, SQL_C_WCHAR, a, sizeof(a), &len), SQL_NO_DATA);
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_CLOSE));
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {test_CONO1,        "test_CONO1",         NORMAL},
@@ -2012,6 +2077,7 @@ MA_ODBC_TESTS my_tests[]=
   {t_odbc437,         "t_odbc437_stringlen", NORMAL},
   {t_odbc443,         "t_odbc443_SQLGetData_surrogatePair", NORMAL},
   {t_odbc502,         "t_odbc502_query_past_terminating_null", NORMAL},
+  {t_odbc515,         "t_odbc515_short_wchar_buffer", NORMAL},
 
   {NULL, NULL}
 };
