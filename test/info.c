@@ -953,12 +953,17 @@ ODBC_TEST(driver_ver)
 }
 
 
+/* ODBC-475 SQL_POSITIONED_STATEMENTS wrong value
+ * extended for ODBC-509 - SQL_MAX_IDENTIFIER_LEN should return the value in chars and not in bytes
+ */
 ODBC_TEST(odbc475)
 {
   SQLINTEGER info= 0;
+  SQLUSMALLINT usInfo= 0;
   CHECK_DBC_RC(Connection, SQLGetInfo(Connection, SQL_POSITIONED_STATEMENTS, &info, 0, NULL));
   is_num(SQL_PS_POSITIONED_DELETE | SQL_PS_POSITIONED_UPDATE, info);
-
+  CHECK_DBC_RC(Connection, SQLGetInfo(Connection, SQL_MAX_IDENTIFIER_LEN, &usInfo, 0, NULL));
+  is_num(NAME_CHAR_LEN, usInfo);
   return OK;
 }
 
@@ -1028,7 +1033,7 @@ MA_ODBC_TESTS my_tests[]=
   { odbc326, "odbc326", NORMAL },
   { odbc313, "odbc313", NORMAL },
   { driver_ver, "driver_ver_not_trimmed", NORMAL },
-  { odbc475, "odbc476_SQL_POSITIONED_STATEMENTS", NORMAL },
+  { odbc475, "odbc476_SQL_POSITIONED_STATEMENTS_odbc509", NORMAL },
   { odbc498, "odbc498_SQL_ATTR_METADATA_ID", NORMAL },
   { NULL, NULL }
 };
