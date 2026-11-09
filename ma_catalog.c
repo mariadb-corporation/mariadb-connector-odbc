@@ -121,23 +121,37 @@ static int AddOaCondition(MADB_Dbc *Dbc, void* buffer, size_t bufferLen, char* v
 /* }}} */
 
 /* {{{ AddIdCondition */
-static int AddIdCondition(void* buffer, size_t bufferLen, char* value, SQLSMALLINT len)
+static int AddIdCondition(MADB_Dbc *Dbc, void* buffer, size_t bufferLen, char* value, SQLSMALLINT len)
 {
+  size_t quotedLen= 0;
+  char  *quoted;
+
   if (len < 0)
   {
     len= (SQLSMALLINT)strlen(value);
+  }
+  /* The quoting function adds the quotes itself and escapes the quote characters inside of the identifier */
+  quoted= MADB_QuoteIdentifier(Dbc, value, len, &quotedLen);
+  if (quoted == NULL)
+  {
+    return 0;
   }
 
   /* If DynString */
   if (bufferLen == (size_t)-1)
   {
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, "=`", 2);
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, value, len);
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, "` ", 2);
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, "=", 1);
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, quoted, quotedLen);
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, " ", 1);
+    free(quoted);
 
     return 0; /* Doesn't really matter in case of dynamic string */
   }
-  return snprintf((char*)buffer, bufferLen, "=`%.*s` ", (int)len, value);
+  {
+    int result= snprintf((char*)buffer, bufferLen, "=%.*s ", (int)quotedLen, quoted);
+    free(quoted);
+    return result;
+  }
 }
 /* }}} */
 
@@ -149,7 +163,7 @@ static int AddPvOrIdCondition(MADB_Stmt* Stmt, void *buffer, size_t bufferLen, c
 
   if (MetadataId == SQL_TRUE)
   {
-    return AddIdCondition(buffer, bufferLen, value, len);
+    return AddIdCondition(Stmt->Connection, buffer, bufferLen, value, len);
   }
   else
   {
@@ -166,7 +180,7 @@ static int AddOaOrIdCondition(MADB_Stmt* Stmt, void* buffer, size_t bufferLen, c
 
   if (MetadataId == SQL_TRUE)
   {
-    return AddIdCondition(buffer, bufferLen, value, len);
+    return AddIdCondition(Stmt->Connection, buffer, bufferLen, value, len);
   }
   else
   {

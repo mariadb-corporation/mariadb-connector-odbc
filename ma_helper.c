@@ -160,25 +160,28 @@ int  MADB_GetWCharType(int Type)
 
 /* Returns total number of columns, and columns count in the primary key and in the unique key
    TODO: if there are >1 of unique keys, this will go wrong */
-int MADB_KeyTypeCount(MADB_Dbc *Connection, char *TableName, int *PrimaryKeysCount, int *UniqueKeysCount)
+int MADB_KeyTypeCount(MADB_Dbc *Connection, const char *CatalogName, size_t CatalogNameLength, const char *TableName, size_t TableNameLength,
+                      int *PrimaryKeysCount, int *UniqueKeysCount)
 {
-  int         Count= -1;
-  int         i;
-  char        StmtStr[512];
-  char        *p= StmtStr;
-  char        Database[65]= {'\0'};
-  MYSQL_RES   *Res;
-  MYSQL_FIELD *Field;
-  
-  Connection->Methods->GetAttr(Connection, SQL_ATTR_CURRENT_CATALOG, Database, sizeof(Database), NULL, FALSE);
-  p+= snprintf(p, sizeof(StmtStr), "SELECT * FROM ");
-  if (Database[0] != '\0')
+  int            Count= -1;
+  int            i;
+  MADB_DynString Query;
+  MYSQL_RES     *Res;
+  MYSQL_FIELD   *Field;
+
+  /* MADB_DynStrAppendQuoted adds the quotes itself, and escapes the quote characters in the name */
+  if (MADB_InitDynamicString(&Query, "SELECT * FROM ", 512, 128) ||
+      (CatalogName != NULL && CatalogNameLength > 0 &&
+        (MADB_DynStrAppendQuoted(Connection, &Query, CatalogName, CatalogNameLength) || MADB_DYNAPPENDCONST(&Query, "."))) ||
+      MADB_DynStrAppendQuoted(Connection, &Query, TableName, TableNameLength) ||
+      MADB_DYNAPPENDCONST(&Query, " LIMIT 0"))
   {
-    p+= snprintf(p, sizeof(StmtStr) - (p - StmtStr), "`%s`.", Database);
+    MADB_DynstrFree(&Query);
+    MADB_SetError(&Connection->Error, MADB_ERR_HY001, NULL, 0);
+    return Count;
   }
-  p+= snprintf(p, sizeof(StmtStr) - (p - StmtStr), "%s LIMIT 0", TableName);
   LOCK_MARIADB(Connection);
-  if (SQL_SUCCEEDED(MADB_RealQuery(Connection, StmtStr, (p - StmtStr), &Connection->Error)) &&
+  if (SQL_SUCCEEDED(MADB_RealQuery(Connection, Query.str, Query.length, &Connection->Error)) &&
      (Res= mysql_store_result(Connection->mariadb)) != NULL)
   {
     Count= mysql_field_count(Connection->mariadb);
@@ -197,6 +200,7 @@ int MADB_KeyTypeCount(MADB_Dbc *Connection, char *TableName, int *PrimaryKeysCou
     mysql_free_result(Res);
   }
   UNLOCK_MARIADB(Connection);
+  MADB_DynstrFree(&Query);
   return Count;
 }
 
@@ -339,9 +343,9 @@ MYSQL_RES *MADB_GetDefaultColumnValues(MADB_Stmt *Stmt, MYSQL_FIELD *fields)
   MYSQL_RES *result= NULL;
   
   MADB_InitDynamicString(&DynStr, "SELECT COLUMN_NAME, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='", 512, 512);
-  if (MADB_DynstrAppend(&DynStr, fields[0].db) ||
+  if (MADB_DynStrAppendEscaped(Stmt->Connection, &DynStr, fields[0].db, fields[0].db_length) ||
       MADB_DYNAPPENDCONST(&DynStr, "' AND TABLE_NAME='") ||
-      MADB_DynstrAppend(&DynStr, fields[0].org_table) ||
+      MADB_DynStrAppendEscaped(Stmt->Connection, &DynStr, fields[0].org_table, fields[0].org_table_length) ||
       MADB_DYNAPPENDCONST(&DynStr, "' AND COLUMN_NAME IN ("))
     goto error;
 
@@ -354,7 +358,7 @@ MYSQL_RES *MADB_GetDefaultColumnValues(MADB_Stmt *Stmt, MYSQL_FIELD *fields)
       continue;
     }
     if (MADB_DynstrAppend(&DynStr, i > 0 ? ",'" : "'") ||
-      MADB_DynstrAppend(&DynStr, fields[i].org_name) ||
+      MADB_DynStrAppendEscaped(Stmt->Connection, &DynStr, fields[i].org_name, fields[i].org_name_length) ||
       MADB_DynstrAppend(&DynStr, "'"))
     {
       goto error;
@@ -1224,12 +1228,18 @@ size_t MADB_GetHexString(char *BinaryBuffer, size_t BinaryLength,
 
 SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
 {
-  char          *TableName=   MADB_GetTableName(Stmt);
-  char          *CatalogName= MADB_GetCatalogName(Stmt);
+  size_t         TableNameLength= 0, CatalogNameLength= 0;
+  const char    *TableName=   MADB_GetTableName(Stmt, &TableNameLength);
+  const char    *CatalogName= MADB_GetCatalogName(Stmt, &CatalogNameLength);
   MADB_DynString DynStmt;
 
   MADB_CLEAR_ERROR(&Stmt->Error);
   memset(&DynStmt, 0, sizeof(MADB_DynString));
+
+  if (TableName == NULL || CatalogName == NULL)
+  {
+    return MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify table or catalog name for the updatable cursor", 0);
+  }
 
   if (Stmt->DaeStmt)
     Stmt->Methods->StmtFree(Stmt->DaeStmt, SQL_DROP);
@@ -1245,9 +1255,9 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
   {
   case SQL_ADD:
     if (MADB_InitDynamicString(&DynStmt, "INSERT INTO ", 1024, 1024) ||
-        MADB_DynStrAppendQuoted(&DynStmt, CatalogName) ||
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, CatalogName, CatalogNameLength) ||
         MADB_DynstrAppend(&DynStmt, ".") ||
-        MADB_DynStrAppendQuoted(&DynStmt, TableName)||
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, TableName, TableNameLength)||
         MADB_DynStrUpdateSet(Stmt, &DynStmt))
     {
       MADB_DynstrFree(&DynStmt);
@@ -1257,10 +1267,10 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
     break;
   case SQL_DELETE:
     if (MADB_InitDynamicString(&DynStmt, "DELETE FROM ", 1024, 1024) ||
-        MADB_DynStrAppendQuoted(&DynStmt, CatalogName) ||
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, CatalogName, CatalogNameLength) ||
         MADB_DynstrAppend(&DynStmt, ".") ||
-        MADB_DynStrAppendQuoted(&DynStmt, TableName) ||
-        MADB_DynStrGetWhere(Stmt, &DynStmt, TableName, FALSE))
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, TableName, TableNameLength) ||
+        MADB_DynStrGetWhere(Stmt, &DynStmt, TableName, TableNameLength, FALSE))
     {
       MADB_DynstrFree(&DynStmt);
       return Stmt->Error.ReturnValue;
@@ -1269,11 +1279,11 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
     break;
   case SQL_UPDATE:
     if (MADB_InitDynamicString(&DynStmt, "UPDATE ", 1024, 1024) ||
-        MADB_DynStrAppendQuoted(&DynStmt, CatalogName) ||
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, CatalogName, CatalogNameLength) ||
         MADB_DynstrAppend(&DynStmt, ".") ||
-        MADB_DynStrAppendQuoted(&DynStmt, TableName)||
+        MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, TableName, TableNameLength)||
         MADB_DynStrUpdateSet(Stmt, &DynStmt)||
-        MADB_DynStrGetWhere(Stmt, &DynStmt, TableName, FALSE))
+        MADB_DynStrGetWhere(Stmt, &DynStmt, TableName, TableNameLength, FALSE))
     {
       MADB_DynstrFree(&DynStmt);
       return Stmt->Error.ReturnValue;

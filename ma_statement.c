@@ -362,8 +362,7 @@ SQLRETURN MADB_StmtFree(MADB_Stmt *Stmt, SQLUSMALLINT Option)
     MADB_FREE(Stmt->params);
     MADB_FREE(Stmt->result);
     MADB_FREE(Stmt->Cursor.Name);
-    MADB_FREE(Stmt->CatalogName);
-    MADB_FREE(Stmt->TableName);
+    MADB_ResetTableAndCatalogNames(Stmt);
     MADB_FREE(Stmt->UniqueIndex);
     MADB_FreePositionedParamValues(Stmt);
     ResetMetadata(&Stmt->metadata, NULL);
@@ -602,7 +601,7 @@ SQLRETURN MADB_StmtReset(MADB_Stmt* Stmt)
     Stmt->State= MADB_SS_INITED;
     MADB_CLEAR_ERROR(&Stmt->Error);
     MADB_FREE(Stmt->UniqueIndex);
-    MADB_FREE(Stmt->TableName);
+    MADB_ResetTableAndCatalogNames(Stmt);
     RESET_DAE_STATUS(Stmt);
   }
   return SQL_SUCCESS;
@@ -783,7 +782,8 @@ SQLRETURN MADB_StmtPrepare(MADB_Stmt *Stmt, char *StatementText, SQLINTEGER Text
   if ((CursorName = MADB_ParseCursorName(&Stmt->Query, &WhereOffset)))
   {
     MADB_DynString StmtStr;
-    char *TableName;
+    const char *TableName;
+    size_t      TableNameLength= 0;
 
     /* Make sure we have a delete or update statement
        MADB_QUERY_DELETE and MADB_QUERY_UPDATE defined in the enum to have the same value
@@ -814,10 +814,17 @@ SQLRETURN MADB_StmtPrepare(MADB_Stmt *Stmt, char *StatementText, SQLINTEGER Text
       goto cleanandexit;
     }
 
-    TableName= MADB_GetTableName(Stmt->PositionedCursor);
+    TableName= MADB_GetTableName(Stmt->PositionedCursor, &TableNameLength);
+    if (TableName == NULL)
+    {
+      MADB_SetError(&Stmt->Error, MADB_ERR_IM001, "Updatable Cursors with multiple tables are not supported", 0);
+      Stmt->PositionedCommand= 0;
+      Stmt->PositionedCursor=  NULL;
+      goto cleanandexit;
+    }
     MADB_InitDynamicString(&StmtStr, "", 8192, 1024);
     MADB_DynstrAppendMem(&StmtStr, Stmt->Query.RefinedText, WhereOffset);
-    MADB_DynStrGetWhere(Stmt->PositionedCursor, &StmtStr, TableName, TRUE);
+    MADB_DynStrGetWhere(Stmt->PositionedCursor, &StmtStr, TableName, TableNameLength, TRUE);
     
     MADB_RESET(STMT_STRING(Stmt), StmtStr.str);
     STMT_LENGTH(Stmt) = StmtStr.length;
@@ -4115,9 +4122,19 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
     {
       MADB_DynString DynStmt;
       SQLRETURN      ret;
-      char          *TableName=   MADB_GetTableName(Stmt);
-      char          *CatalogName= MADB_GetCatalogName(Stmt);
+      size_t         TableNameLength= 0, CatalogNameLength= 0;
+      const char    *TableName=   MADB_GetTableName(Stmt, &TableNameLength);
+      const char    *CatalogName= MADB_GetCatalogName(Stmt, &CatalogNameLength);
       int            column, param= 0;
+
+      if (TableName == NULL)
+      {
+        return MADB_SetError(&Stmt->Error, MADB_ERR_IM001, "Updatable Cursors with multiple tables are not supported", 0);
+      }
+      if (CatalogName == NULL)
+      {
+        return MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify catalog name for the updatable cursor", 0);
+      }
 
       if (Stmt->Options.CursorType == SQL_CURSOR_DYNAMIC)
         if (!SQL_SUCCEEDED(Stmt->Methods->RefreshDynamicCursor(Stmt)))
@@ -4131,9 +4148,9 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
         MA_SQLAllocHandle(SQL_HANDLE_STMT, Stmt->Connection, (SQLHANDLE *)&Stmt->DaeStmt);
 
         if (MADB_InitDynamicString(&DynStmt, "INSERT INTO ", 8192, 1024) ||
-            MADB_DynStrAppendQuoted(&DynStmt, CatalogName) ||
+            MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, CatalogName, CatalogNameLength) ||
             MADB_DynstrAppend(&DynStmt, ".") ||
-            MADB_DynStrAppendQuoted(&DynStmt, TableName)||
+            MADB_DynStrAppendQuoted(Stmt->Connection, &DynStmt, TableName, TableNameLength)||
             MADB_DynStrInsertSet(Stmt, &DynStmt))
         {
           MADB_DynstrFree(&DynStmt);
@@ -4202,7 +4219,8 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
     break;
   case SQL_UPDATE:
     {
-      char        *TableName= MADB_GetTableName(Stmt);
+      size_t       TableNameLength= 0;
+      const char  *TableName= MADB_GetTableName(Stmt, &TableNameLength);
       my_ulonglong Start=     0, 
                    End=       mysql_stmt_num_rows(Stmt->stmt);
       SQLRETURN    result=    SQL_INVALID_HANDLE; /* Just smth we cannot normally get */   
@@ -4353,13 +4371,19 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
       SQLULEN        SaveArraySize= Stmt->Ard->Header.ArraySize;
       my_ulonglong   Start=         0,
                      End=           mysql_stmt_num_rows(Stmt->stmt);
-      char           *TableName=    MADB_GetTableName(Stmt);
+      size_t         TableNameLength= 0, CatalogNameLength= 0;
+      const char     *TableName=    MADB_GetTableName(Stmt, &TableNameLength);
+      const char     *CatalogName=  MADB_GetCatalogName(Stmt, &CatalogNameLength);
       long long      totalAffected= 0;
 
       if (!TableName)
       {
         MADB_SetError(&Stmt->Error, MADB_ERR_IM001, "Updatable Cursors with multiple tables are not supported", 0);
         return Stmt->Error.ReturnValue;
+      }
+      if (!CatalogName)
+      {
+        return MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify catalog name for the updatable cursor", 0);
       }
 
       Stmt->Ard->Header.ArraySize= 1;
@@ -4383,8 +4407,10 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
         MADB_StmtDataSeek(Stmt, Start);
         Stmt->Methods->RefreshRowPtrs(Stmt);
         MADB_InitDynamicString(&DynamicStmt, "DELETE FROM ", 8192, 1024);
-        if (MADB_DynStrAppendQuoted(&DynamicStmt, TableName) ||
-           MADB_DynStrGetWhere(Stmt, &DynamicStmt, TableName, FALSE))
+        if (MADB_DynStrAppendQuoted(Stmt->Connection, &DynamicStmt, CatalogName, CatalogNameLength) ||
+            MADB_DYNAPPENDCONST(&DynamicStmt, ".") ||
+            MADB_DynStrAppendQuoted(Stmt->Connection, &DynamicStmt, TableName, TableNameLength) ||
+            MADB_DynStrGetWhere(Stmt, &DynamicStmt, TableName, TableNameLength, FALSE))
         {
           MADB_DynstrFree(&DynamicStmt);
           MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);

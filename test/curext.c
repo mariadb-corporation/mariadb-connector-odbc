@@ -394,6 +394,134 @@ ODBC_TEST(t_fetch_array)
 }
 
 
+/* SQLSetPos(SQL_ADD) must use the catalog of the current result, not one cached from a previous statement
+   (and must not crash if the catalog name cannot be determined) */
+ODBC_TEST(t_setpos_add_catalog)
+{
+  SQLINTEGER id= 1;
+  SQLLEN     rowCount= 0, ind= 0;
+
+  if (ForwardOnly == TRUE && NoCache == TRUE)
+  {
+    skip("The test cannot be run if FORWARDONLY and NOCACHE options are selected");
+  }
+
+  OK_SIMPLE_STMT(Stmt, "DROP DATABASE IF EXISTS t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "CREATE DATABASE t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_setpos_cat1");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_setpos_cat1 (id int)");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_setpos_cat1 VALUES (1)");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_setpos_cat_db.t_setpos_cat2 (id int)");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_setpos_cat_db.t_setpos_cat2 VALUES (1)");
+
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_DYNAMIC, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CONCURRENCY, (SQLPOINTER)SQL_CONCUR_ROWVER, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)1, 0));
+
+  /* 1st statement - table in the current database. Catalog gets cached */
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_cat1");
+  CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 1, SQL_C_LONG, &id, 0, &ind));
+  CHECK_STMT_RC(Stmt, SQLFetchScroll(Stmt, SQL_FETCH_LAST, 1));
+  id= 2; ind= 0;
+  CHECK_STMT_RC(Stmt, SQLSetPos(Stmt, 1, SQL_ADD, SQL_LOCK_NO_CHANGE));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_UNBIND));
+
+  /* 2nd statement - table in other database. Must insert there */
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_cat_db.t_setpos_cat2");
+  CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 1, SQL_C_LONG, &id, 0, &ind));
+  CHECK_STMT_RC(Stmt, SQLFetchScroll(Stmt, SQL_FETCH_LAST, 1));
+  id= 3; ind= 0;
+  CHECK_STMT_RC(Stmt, SQLSetPos(Stmt, 1, SQL_ADD, SQL_LOCK_NO_CHANGE));
+  CHECK_STMT_RC(Stmt, SQLRowCount(Stmt, &rowCount));
+  is_num(rowCount, 1);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_UNBIND));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_FORWARD_ONLY, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CONCURRENCY, (SQLPOINTER)SQL_CONCUR_READ_ONLY, 0));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT COUNT(*) FROM t_setpos_cat_db.t_setpos_cat2");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 2);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT COUNT(*) FROM t_setpos_cat1");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 2);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "DROP DATABASE t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_setpos_cat1");
+
+  return OK;
+}
+
+
+/* SQLSetPos(SQL_UPDATE) and SQL_DELETE(via SQLSetPos) are built by MADB_DaeStmt, which has to use the catalog of the
+   current result and not the one cached from a previous statement */
+ODBC_TEST(t_setpos_update_catalog)
+{
+  SQLINTEGER id= 1;
+  SQLLEN     ind= 0;
+
+  if (ForwardOnly == TRUE && NoCache == TRUE)
+  {
+    skip("The test cannot be run if FORWARDONLY and NOCACHE options are selected");
+  }
+
+  OK_SIMPLE_STMT(Stmt, "DROP DATABASE IF EXISTS t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "CREATE DATABASE t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_setpos_upd1");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_setpos_upd1 (id int primary key)");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_setpos_upd1 VALUES (1)");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_setpos_cat_db.t_setpos_upd2 (id int primary key)");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_setpos_cat_db.t_setpos_upd2 VALUES (1)");
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_DYNAMIC, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CONCURRENCY, (SQLPOINTER)SQL_CONCUR_ROWVER, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_ROW_ARRAY_SIZE, (SQLPOINTER)1, 0));
+
+  /* Catalog gets cached here */
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_upd1");
+  CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 1, SQL_C_LONG, &id, 0, &ind));
+  CHECK_STMT_RC(Stmt, SQLFetchScroll(Stmt, SQL_FETCH_FIRST, 1));
+  id= 10; ind= 0;
+  CHECK_STMT_RC(Stmt, SQLSetPos(Stmt, 1, SQL_UPDATE, SQL_LOCK_NO_CHANGE));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_UNBIND));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_cat_db.t_setpos_upd2");
+  CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 1, SQL_C_LONG, &id, 0, &ind));
+  CHECK_STMT_RC(Stmt, SQLFetchScroll(Stmt, SQL_FETCH_FIRST, 1));
+  id= 20; ind= 0;
+  CHECK_STMT_RC(Stmt, SQLSetPos(Stmt, 1, SQL_UPDATE, SQL_LOCK_NO_CHANGE));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_UNBIND));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CURSOR_TYPE, (SQLPOINTER)SQL_CURSOR_FORWARD_ONLY, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_CONCURRENCY, (SQLPOINTER)SQL_CONCUR_READ_ONLY, 0));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_cat_db.t_setpos_upd2");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 20);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_setpos_upd1");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 10);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "DROP DATABASE t_setpos_cat_db");
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_setpos_upd1");
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {my_pcbvalue,     "my_pcbvalue"},
@@ -401,6 +529,8 @@ MA_ODBC_TESTS my_tests[]=
   {my_columnspace,  "my_columnspace"},
   {my_empty_string, "my_empty_string"},
   {t_fetch_array,   "t_fetch_array"},
+  {t_setpos_add_catalog, "t_setpos_add_catalog"},
+  {t_setpos_update_catalog, "t_setpos_update_catalog"},
   {NULL, NULL}
 };
 

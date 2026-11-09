@@ -25,12 +25,15 @@ char *MADB_ConvertFromWChar(const SQLWCHAR *Ptr, SQLINTEGER PtrLength, SQLULEN *
 int MADB_ConvertAnsi2Unicode(Client_Charset* cc, const char *AnsiString, SQLLEN AnsiLength, 
                              SQLWCHAR *UnicodeString, SQLLEN UnicodeLength, 
                              SQLLEN *LengthIndicator, BOOL IsNull, MADB_Error *Error);
-char*     MADB_GetTableName(MADB_Stmt *Stmt);
-char*     MADB_GetCatalogName(MADB_Stmt *Stmt);
+const char* MADB_GetTableName(MADB_Stmt *Stmt, size_t *Length);
+const char* MADB_GetCatalogName(MADB_Stmt *Stmt, size_t *Length);
+void      MADB_ResetTableAndCatalogNames(MADB_Stmt *Stmt);
+char*     MADB_QuoteIdentifier(MADB_Dbc *Dbc, const char *Name, size_t Length, size_t *QuotedLength);
 my_bool   MADB_DynStrUpdateSet(MADB_Stmt *Stmt, MADB_DynString *DynString);
 my_bool   MADB_DynStrInsertSet(MADB_Stmt *Stmt, MADB_DynString *DynString);
-my_bool   MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, char *TableName, my_bool ParameterMarkers);
-my_bool   MADB_DynStrAppendQuoted(MADB_DynString *DynString, char *String);
+my_bool   MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, const char *TableName, size_t TableNameLength, my_bool ParameterMarkers);
+my_bool   MADB_DynStrAppendQuoted(MADB_Dbc *Dbc, MADB_DynString *DynString, const char *String, size_t Length);
+my_bool   MADB_DynStrAppendEscaped(MADB_Dbc *Dbc, MADB_DynString *DynString, const char *String, size_t Length);
 my_bool   MADB_DynStrGetColumns(MADB_Stmt *Stmt, MADB_DynString *DynString);
 my_bool   MADB_DynStrGetValues(MADB_Stmt *Stmt, MADB_DynString *DynString);
 SQLWCHAR* MADB_ConvertToWchar(const char *Ptr, SQLLEN PtrLength, Client_Charset* cc);

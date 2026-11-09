@@ -20,13 +20,21 @@
 
 extern MARIADB_CHARSET_INFO*  DmUnicodeCs;
 
-char* MADB_GetTableName(MADB_Stmt *Stmt)
+/* Both getters return the name cached in the Stmt(owned by the Stmt), and its length via the Length parameter(optional).
+   NULL is returned if the name could not be determined */
+const char* MADB_GetTableName(MADB_Stmt *Stmt, size_t *Length)
 {
-  char *TableName= NULL;
+  const char   *TableName= NULL;
   unsigned int  i= 0;
 
   if (Stmt->TableName && Stmt->TableName[0])
+  {
+    if (Length != NULL)
+    {
+      *Length= Stmt->TableNameLength;
+    }
     return Stmt->TableName;
+  }
   if (!mysql_stmt_field_count(Stmt->stmt))
     return NULL;
 
@@ -43,23 +51,39 @@ char* MADB_GetTableName(MADB_Stmt *Stmt)
       }
     }
   }
-  if (TableName)
-    Stmt->TableName= _strdup(TableName);
-  return TableName;
+  if (TableName == NULL || TableName[0] == 0)
+  {
+    return NULL;
+  }
+  MADB_FREE(Stmt->TableName);
+  Stmt->TableName=       _strdup(TableName);
+  Stmt->TableNameLength= strlen(TableName);
+  if (Length != NULL)
+  {
+    *Length= Stmt->TableNameLength;
+  }
+  return Stmt->TableName;
 }
 
-char *MADB_GetCatalogName(MADB_Stmt *Stmt)
+const char* MADB_GetCatalogName(MADB_Stmt *Stmt, size_t *Length)
 {
-  char *CatalogName= NULL;
-  unsigned int i= 0;
+  const char   *CatalogName= NULL;
+  unsigned int  i= 0;
+
   if (Stmt->CatalogName && Stmt->CatalogName[0])
+  {
+    if (Length != NULL)
+    {
+      *Length= Stmt->CatalogNameLength;
+    }
     return Stmt->CatalogName;
+  }
   if (!mysql_stmt_field_count(Stmt->stmt))
     return NULL;
 
   for (i=0; i < mysql_stmt_field_count(Stmt->stmt); i++)
   {
-    if (Stmt->stmt->fields[i].org_table)
+    if (Stmt->stmt->fields[i].org_table && Stmt->stmt->fields[i].db)
     {
       if (!CatalogName)
         CatalogName= Stmt->stmt->fields[i].db;
@@ -70,20 +94,106 @@ char *MADB_GetCatalogName(MADB_Stmt *Stmt)
       }
     }
   }
-  if (CatalogName)
-    Stmt->CatalogName= _strdup(CatalogName);
-  return CatalogName;
+  if (CatalogName == NULL || CatalogName[0] == 0)
+  {
+    return NULL;
+  }
+  MADB_FREE(Stmt->CatalogName);
+  Stmt->CatalogName=       _strdup(CatalogName);
+  Stmt->CatalogNameLength= strlen(CatalogName);
+  if (Length != NULL)
+  {
+    *Length= Stmt->CatalogNameLength;
+  }
+  return Stmt->CatalogName;
 }
 
-my_bool MADB_DynStrAppendQuoted(MADB_DynString *DynString, char *String)
+
+/* Forgets the cached table and catalog names */
+void MADB_ResetTableAndCatalogNames(MADB_Stmt *Stmt)
 {
-  if (MADB_DynstrAppendMem(DynString, "`", 1) ||
-    MADB_DynstrAppend(DynString, String) ||
-    MADB_DynstrAppendMem(DynString, "`", 1))
+  MADB_FREE(Stmt->TableName);
+  MADB_FREE(Stmt->CatalogName);
+  Stmt->TableNameLength= Stmt->CatalogNameLength= 0;
+}
+
+
+/* Quotes the identifier with backticks, doubling backticks inside of it(that works with ANSI_QUOTES, too).
+   Returns the newly allocated null-terminated string, that has to be freed by the caller. NULL if out of memory.
+   Length of the quoted identifier is returned via QuotedLength(optional) */
+char* MADB_QuoteIdentifier(MADB_Dbc *Dbc, const char *Name, size_t Length, size_t *QuotedLength)
+{
+  /* Charset might have multibyte characters, that have the backtick code as the trailing byte */
+  const MARIADB_CHARSET_INFO *cs= Dbc != NULL && Dbc->mariadb != NULL ?
+                                    (const MARIADB_CHARSET_INFO*)Dbc->mariadb->charset : NULL;
+  /* Worst case is every character is backtick + 2 enclosing ones + terminating null */
+  char  *Quoted= (char*)MADB_ALLOC(2*Length + 3), *p= Quoted;
+  size_t i= 0;
+
+  if (Quoted == NULL)
+  {
+    return NULL;
+  }
+  *p++= '`';
+  while (i < Length)
+  {
+    unsigned int charLen= cs != NULL && cs->char_maxlen > 1 && cs->mb_charlen != NULL ?
+                            cs->mb_charlen((unsigned char)Name[i]) : 1;
+    if (charLen > 1 && i + charLen <= Length)
+    {
+      memcpy(p, Name + i, charLen);
+      p+= charLen;
+      i+= charLen;
+      continue;
+    }
+    if (Name[i] == '`')
+    {
+      *p++= '`';
+    }
+    *p++= Name[i++];
+  }
+  *p++= '`';
+  *p= 0;
+  if (QuotedLength != NULL)
+  {
+    *QuotedLength= p - Quoted;
+  }
+  return Quoted;
+}
+
+
+/* Appends quoted and escaped identifier to the dynamic string. Returns TRUE in case of error */
+my_bool MADB_DynStrAppendQuoted(MADB_Dbc *Dbc, MADB_DynString *DynString, const char *String, size_t Length)
+{
+  size_t QuotedLength;
+  char  *Quoted= MADB_QuoteIdentifier(Dbc, String, Length, &QuotedLength);
+  my_bool Result;
+
+  if (Quoted == NULL)
   {
     return TRUE;
   }
-  return FALSE;
+  Result= MADB_DynstrAppendMem(DynString, Quoted, QuotedLength);
+  free(Quoted);
+  return Result;
+}
+
+
+/* Appends string value escaped for the use inside of the single quotes. Returns TRUE in case of error */
+my_bool MADB_DynStrAppendEscaped(MADB_Dbc *Dbc, MADB_DynString *DynString, const char *String, size_t Length)
+{
+  /* Worst case for the escaped string is 2*length + 1 */
+  char  *Escaped= (char*)MADB_ALLOC(2*Length + 1);
+  my_bool Result;
+
+  if (Escaped == NULL)
+  {
+    return TRUE;
+  }
+  Result= MADB_DynstrAppendMem(DynString, Escaped,
+                               mysql_real_escape_string(Dbc->mariadb, Escaped, String, (unsigned long)Length));
+  free(Escaped);
+  return Result;
 }
 
 my_bool MADB_DynStrUpdateSet(MADB_Stmt *Stmt, MADB_DynString *DynString)
@@ -115,7 +225,7 @@ my_bool MADB_DynStrUpdateSet(MADB_Stmt *Stmt, MADB_DynString *DynString)
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
       return TRUE;
     }
-    if (MADB_DynStrAppendQuoted(DynString, Stmt->stmt->fields[i].org_name))
+    if (MADB_DynStrAppendQuoted(Stmt->Connection, DynString, Stmt->stmt->fields[i].org_name, Stmt->stmt->fields[i].org_name_length))
     {
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
       return TRUE;
@@ -161,7 +271,7 @@ my_bool MADB_DynStrInsertSet(MADB_Stmt *Stmt, MADB_DynString *DynString)
         (MADB_DYNAPPENDCONST(DynString, ",") || MADB_DYNAPPENDCONST(&ColVals, ",")))
       goto dynerror;
 
-    if (MADB_DynStrAppendQuoted(DynString, Stmt->stmt->fields[i].org_name) ||
+    if (MADB_DynStrAppendQuoted(Stmt->Connection, DynString, Stmt->stmt->fields[i].org_name, Stmt->stmt->fields[i].org_name_length) ||
         MADB_DYNAPPENDCONST(&ColVals, "?"))
        goto dynerror;
 
@@ -194,7 +304,7 @@ my_bool MADB_DynStrGetColumns(MADB_Stmt *Stmt, MADB_DynString *DynString)
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
       return TRUE;
     }
-    if (MADB_DynStrAppendQuoted(DynString, Stmt->stmt->fields[i].org_name))
+    if (MADB_DynStrAppendQuoted(Stmt->Connection, DynString, Stmt->stmt->fields[i].org_name, Stmt->stmt->fields[i].org_name_length))
     {
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, NULL, 0);
       return TRUE;
@@ -208,7 +318,7 @@ my_bool MADB_DynStrGetColumns(MADB_Stmt *Stmt, MADB_DynString *DynString)
   return FALSE;
 }
 
-my_bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, char *TableName, my_bool ParameterMarkers)
+my_bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, const char *TableName, size_t TableNameLength, my_bool ParameterMarkers)
 {
   int UniqueCount=0, PrimaryCount= 0, TotalPrimaryCount= 0, TotalUniqueCount= 0, TotalTableFieldCount= 0;
   int i, Flag= 0, IndexArrIdx= 0;
@@ -236,7 +346,12 @@ my_bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, char *Ta
       }
     }
 
-    TotalTableFieldCount = MADB_KeyTypeCount(Stmt->Connection, TableName, &TotalPrimaryCount, &TotalUniqueCount);
+    {
+      size_t CatalogNameLength= 0;
+      const char *CatalogName= MADB_GetCatalogName(Stmt, &CatalogNameLength);
+      TotalTableFieldCount = MADB_KeyTypeCount(Stmt->Connection, CatalogName, CatalogNameLength, TableName, TableNameLength,
+                                               &TotalPrimaryCount, &TotalUniqueCount);
+    }
 
     if (TotalTableFieldCount < 0)
     {
@@ -313,7 +428,7 @@ my_bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, MADB_DynString *DynString, char *Ta
         Stmt->UniqueIndex[Stmt->UniqueIndex[0] - (--TotalUniqueCount)]= i;
       }
       if (MADB_DYNAPPENDCONST(DynString, " AND ") ||
-          MADB_DynStrAppendQuoted(DynString, field->org_name))
+          MADB_DynStrAppendQuoted(Stmt->Connection, DynString, field->org_name, field->org_name_length))
           goto memerror;
       if (ParameterMarkers)
       {

@@ -297,8 +297,11 @@ struct st_ma_odbc_stmt
   MYSQL_BIND                *params;
   unsigned long             *CharOffset;
   unsigned long             *Lengths;
+  /* Own the names, NULL if not determined yet. Use MADB_GetTableName/MADB_GetCatalogName to access them */
   char                      *TableName;
+  size_t                     TableNameLength;
   char                      *CatalogName;
+  size_t                     CatalogNameLength;
   MADB_ShortTypeInfo        *ColsTypeFixArr;
   /* Application Descriptors */
   MADB_Desc *Apd;
