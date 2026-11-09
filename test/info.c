@@ -891,10 +891,11 @@ ODBC_TEST(odbc317)
 /* ODBC-326 Connecting Excel with MariaDB through Microsoft Query - String data right truncated
    The problem occured in the SQLGetInfo call when one of fetches returned SQL_SUCCESS_WITH_INFO
    because of incorrectly detected truncation
+   Extended for ODBC-514 - the length of string fields includes terminating NULL.
  */
 ODBC_TEST(odbc326)
 {
-  SQLLEN len[7]= {0,0,0,0,0,0,0};
+  SQLLEN len[7]= {0,0,0,0,0,0,0}, name_len= 0;
   SQLSMALLINT col2, col9, col15, col7;
   /* This are expected ODBCv3 type results */
   const SQLSMALLINT ref2[]= {SQL_BIT, SQL_BIT, SQL_TINYINT, SQL_TINYINT, SQL_BIGINT, SQL_BIGINT, SQL_LONGVARBINARY,
@@ -904,12 +905,13 @@ ODBC_TEST(odbc326)
     SQL_FLOAT, SQL_DOUBLE, SQL_DOUBLE, SQL_DOUBLE, SQL_VARCHAR, SQL_VARCHAR, SQL_VARCHAR, SQL_TYPE_DATE, SQL_TYPE_TIME,
     SQL_TYPE_TIMESTAMP, SQL_TYPE_TIMESTAMP, SQL_WCHAR, SQL_WVARCHAR, SQL_WLONGVARCHAR};
   SQLINTEGER col3;
-  SQLCHAR col4[128], col5[128];
+  SQLCHAR col4[128], col5[128], col1[64];
   SQLRETURN rc;
   unsigned int i= 0;
 
   CHECK_STMT_RC(Stmt, SQLGetTypeInfo(Stmt, SQL_ALL_TYPES));
 
+  CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 1, SQL_C_CHAR, (SQLPOINTER)&col1, sizeof(col1), &name_len));
   CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 2, SQL_C_DEFAULT, (SQLPOINTER)&col2, 2, &len[0]));
   CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 4, SQL_C_CHAR, (SQLPOINTER)col4, 128, &len[1]));
   CHECK_STMT_RC(Stmt, SQLBindCol(Stmt, 5, SQL_C_CHAR, (SQLPOINTER)col5, 128, &len[2]));
@@ -922,6 +924,13 @@ ODBC_TEST(odbc326)
   {
     IS(i < sizeof(ref2)/sizeof(SQLSMALLINT));
     is_num(col2, ref2[i]);
+    diag(col1);
+    is_num(strlen(col1), name_len);
+    CHECK_STMT_RC(Stmt, SQLGetData(Stmt, 13, SQL_C_CHAR, (SQLPOINTER)col1, sizeof(col1), &name_len));
+    diag(col1);
+    is_num(strlen(col1), name_len);
+    is_num(strlen(col4), len[1]);
+    is_num(strlen(col5), len[2]); 
     ++i;
   }
   
@@ -1049,7 +1058,7 @@ MA_ODBC_TESTS my_tests[]=
   { odbc109, "odbc109_shema_owner_term", NORMAL },
   { odbc143, "odbc143_odbc160_ANSI_QUOTES", NORMAL },
   { odbc317, "odbc317_conattributes", NORMAL },
-  { odbc326, "odbc326", NORMAL },
+  { odbc326, "odbc326_odbc514", NORMAL },
   { odbc313, "odbc313", NORMAL },
   { driver_ver, "driver_ver_not_trimmed", NORMAL },
   { odbc475, "odbc476_SQL_POSITIONED_STATEMENTS", NORMAL },

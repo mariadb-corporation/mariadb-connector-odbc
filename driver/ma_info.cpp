@@ -24,16 +24,16 @@
 
 #include "template/CArray.h"
 
-#define BV(_STRCONST) mariadb::bytes_view(_STRCONST, sizeof(_STRCONST))
+#define BV(_STRCONST) mariadb::bytes_view(_STRCONST, sizeof(_STRCONST) - 1)
 #define XBV(_STRCONST) BV(#_STRCONST)
 
-static mariadb::bytes_view zero("0", 2), one("1", 2), three("3", 2), six("6", 2), Null, ten("10", 3), empty("",1),
+static mariadb::bytes_view zero("0", 2), one("1", 2), three("3", 2), six("6", 2), Null, ten("10", 3), empty("",0),
   sqlwchar("-8", 3), sqlwvarchar("-9", 3), sqlwlongvarchar("-10", 4), sqlbit("-7", 3), sqltinyint("-6", 3),
   sqlbigint("-5", 3), sqllongvarbinary("-4", 3), sqlvarbinary("-3", 3), sqlbinary("-2", 3), sqllongvarchar("-1", 3); // They defined as (-8) etc, and that's not parsed well as int
 
 static std::vector <std::vector<mariadb::bytes_view>> TypeInfoV3=
 {
-  {XBV(BIT), sqlbit, one, empty, empty, Null, one, one, three, zero, zero, zero, zero, zero, zero, zero, zero,
+  {XBV(BIT), sqlbit, one, empty, empty, Null, one, one, three, zero, zero, zero, XBV(BIT), zero, zero, zero, zero,
     ten, sqlbit},
   {XBV(BOOL), sqlbit,one,empty,empty,Null,one,one,three,zero,zero,zero,XBV(BOOL),zero,zero,zero,zero,ten, sqlbit},
   {XBV(TINYINT),sqltinyint,three,empty,empty,Null,one,zero,three,BV(XSTR(SQL_FALSE)),zero,one,XBV(TINYINT),zero,zero,zero,zero,
