@@ -113,8 +113,6 @@ void MADB_DropStmt(MADB_Stmt *Stmt, bool external= true)
   MADB_FREE(Stmt->params);
   MADB_FREE(Stmt->result);
   MADB_FREE(Stmt->Cursor.Name);
-  MADB_FREE(Stmt->CatalogName);
-  MADB_FREE(Stmt->TableName);
   MADB_FREE(Stmt->UniqueIndex);
   MADB_FreePositionedParamValues(Stmt);
   /* For explicit descriptors we only remove reference to the stmt*/
@@ -330,7 +328,8 @@ SQLRETURN MADB_StmtReset(MADB_Stmt* Stmt)
     MADB_CLEAR_ERROR(&Stmt->Error);
     MADB_FREE(Stmt->UniqueIndex);
     Stmt->IndexType= 0;
-    MADB_FREE(Stmt->TableName);
+    Stmt->TableName= mariadb::bytes_view();
+    Stmt->CatalogName= mariadb::bytes_view();
     RESET_DAE_STATUS(Stmt);
   }
   return SQL_SUCCESS;
@@ -574,7 +573,6 @@ SQLRETURN MADB_Stmt::Prepare(const char *StatementText, SQLINTEGER TextLength, b
      */
   if ((CursorName= MADB_ParseCursorName(&Query, &WhereOffset)))
   {
-    char *TableName;
     /* Make sure we have a delete or update statement
        MADB_QUERY_DELETE and MADB_QUERY_UPDATE defined in the enum to have the same value
        as SQL_UPDATE and SQL_DELETE, respectively */
@@ -594,7 +592,12 @@ SQLRETURN MADB_Stmt::Prepare(const char *StatementText, SQLINTEGER TextLength, b
       goto cleanandexit;
     }
 
-    TableName= MADB_GetTableName(PositionedCursor);
+    const mariadb::bytes_view& TableName= MADB_GetTableName(PositionedCursor);
+    if (TableName.arr == nullptr)
+    {
+      MADB_SetError(&Error, MADB_ERR_IM001, "Updatable Cursors with multiple tables are not supported", 0);
+      goto cleanandexit;
+    }
     SQLString StmtStr(Query.RefinedText.c_str(),WhereOffset);
     StmtStr.reserve(8192);
     if (MADB_DynStrGetWhere(PositionedCursor, StmtStr, TableName, true))
@@ -3754,13 +3757,17 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
       return SQL_SUCCESS;
   };
 
-  char* TableName= MADB_GetTableName(Stmt);
-  if (!TableName)
+  const mariadb::bytes_view& TableName= MADB_GetTableName(Stmt);
+  if (TableName.arr == nullptr)
   {
     return MADB_SetError(&Stmt->Error, MADB_ERR_IM001, "Updatable Cursors with multiple tables are not supported", 0);
   }
-  char* CatalogName= MADB_GetCatalogName(Stmt);
-  
+  const mariadb::bytes_view& CatalogName= MADB_GetCatalogName(Stmt);
+  if (CatalogName.arr == nullptr)
+  {
+    return MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify catalog name for the updatable cursor", 0);
+  }
+
   switch (Operation) {
   case SQL_ADD:
     {
@@ -3778,10 +3785,11 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
         }
         MADB_StmtInit(Stmt->Connection, (SQLHANDLE *)&Stmt->DaeStmt, false);
 
+        SQLString quotedName= Stmt->Connection->guard->quoteIdentifier(SQLString(CatalogName.arr, CatalogName.size()));
+        quotedName.append(1, '.').append(Stmt->Connection->guard->quoteIdentifier(SQLString(TableName.arr, TableName.size())));
+
         if (MADB_InitDynamicString(&DynStmt, "INSERT INTO ", 8192, 1024) ||
-            MADB_DynStrAppendQuoted(&DynStmt, CatalogName) ||
-            MADB_DynstrAppend(&DynStmt, ".") ||
-            MADB_DynStrAppendQuoted(&DynStmt, TableName)||
+            MADB_DynstrAppendMem(&DynStmt, quotedName.c_str(), quotedName.length()) ||
             MADB_DynStrInsertSet(Stmt, &DynStmt))
         {
           MADB_DynstrFree(&DynStmt);
@@ -3993,7 +4001,9 @@ SQLRETURN MADB_StmtSetPos(MADB_Stmt* Stmt, SQLSETPOSIROW RowNumber, SQLUSMALLINT
         End= Start;
       }
       DynamicStmt.reserve(8182);
-      DynamicStmt.append(TableName);
+      DynamicStmt.append(Stmt->Connection->guard->quoteIdentifier(SQLString(CatalogName.arr, CatalogName.size())))
+                 .append(1, '.')
+                 .append(Stmt->Connection->guard->quoteIdentifier(SQLString(TableName.arr, TableName.size())));
       baseStmtLen= DynamicStmt.length();
       while (Start <= End)
       {

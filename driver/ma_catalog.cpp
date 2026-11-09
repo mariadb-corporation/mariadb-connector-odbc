@@ -16,8 +16,10 @@
    or write to the Free Software Foundation, Inc.,
    51 Franklin St., Fifth Floor, Boston, MA 02110, USA
 *************************************************************************************/
+#include <algorithm>
 #include "ma_odbc.h"
 #include <sstream>
+
 
 #include "class/Protocol.h"
 /*
@@ -162,30 +164,35 @@ static int AddOaCondition(MADB_Dbc *Dbc, void* buffer, size_t bufferLen, char* v
 /* }}} */
 
 /* {{{ AddIdCondition - stream version */
-static void AddIdCondition(std::ostringstream& query, char* value, SQLSMALLINT /*len*/)
-{
-  query << "=`" << value << "` ";
-}
-/* }}} */
-
-/* {{{ AddIdCondition */
-static int AddIdCondition(void* buffer, size_t bufferLen, char* value, SQLSMALLINT len)
+static void AddIdCondition(MADB_Dbc* dbc, std::ostringstream& query, char* value, SQLSMALLINT len)
 {
   if (len < 0)
   {
     len= (SQLSMALLINT)strlen(value);
   }
+  query << "=" << dbc->guard->quoteIdentifier({ value, std::size_t(len) }) << " ";
+}
+/* }}} */
 
+/* {{{ AddIdCondition */
+static int AddIdCondition(MADB_Dbc* dbc, void* buffer, size_t bufferLen, char* value, SQLSMALLINT len)
+{
+  if (len < 0)
+  {
+    len= (SQLSMALLINT)strlen(value);
+  }
+  SQLString asStr(value, len);
+  SQLString quotedStr= dbc->guard->quoteIdentifier(asStr);
   /* If DynString */
   if (bufferLen == (size_t)-1)
   {
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, "=`", 2);
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, value, len);
-    MADB_DynstrAppendMem((MADB_DynString*)buffer, "` ", 2);
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, "=", 1);
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, quotedStr.c_str(), quotedStr.length());
+    MADB_DynstrAppendMem((MADB_DynString*)buffer, " ", 1);
 
     return 0; /* Doesn't really matter in case of dynamic string */
   }
-  return snprintf((char*)buffer, bufferLen, "=`%.*s` ", (int)len, value);
+  return snprintf((char*)buffer, bufferLen, "=%.*s ", (int)quotedStr.length(), quotedStr.c_str());
 }
 /* }}} */
 
@@ -197,7 +204,7 @@ static int AddPvOrIdCondition(MADB_Stmt* Stmt, void *buffer, size_t bufferLen, c
 
   if (MetadataId == SQL_TRUE)
   {
-    return AddIdCondition(buffer, bufferLen, value, len);
+    return AddIdCondition(Stmt->Connection, buffer, bufferLen, value, len);
   }
   else
   {
@@ -215,7 +222,7 @@ static void AddOaOrIdCondition(MADB_Stmt* Stmt, std::ostringstream& query, char*
 
   if (MetadataId == SQL_TRUE)
   {
-    AddIdCondition(query, value, len);
+    AddIdCondition(Stmt->Connection, query, value, len);
   }
   else
   {
@@ -233,7 +240,7 @@ static int AddOaOrIdCondition(MADB_Stmt* Stmt, void* buffer, size_t bufferLen, c
 
   if (MetadataId == SQL_TRUE)
   {
-    return AddIdCondition(buffer, bufferLen, value, len);
+    return AddIdCondition(Stmt->Connection, buffer, bufferLen, value, len);
   }
   else
   {
@@ -1097,7 +1104,7 @@ SQLRETURN MADB_StmtForeignKeys(MADB_Stmt *Stmt, char *PKCatalogName, SQLSMALLINT
     orderBy(" ORDER BY FKTABLE_CAT, FKTABLE_SCHEM, FKTABLE_NAME, KEY_SEQ, PKTABLE_NAME");
   std::ostringstream query, part3;
   const char *refSchemaCond= nullptr, *schemaCond= nullptr;
-  char namedRefSchemaCondition[NAME_LEN + 16/*=BINARY ''*/]= {'\0'},
+  char namedRefSchemaCondition[2*NAME_LEN + 16/*=BINARY ''*/]= {'\0'},
     namedSchemaCondition[NAME_LEN + 16/*=BINARY ''*/]={'\0'};
 
   MADB_CLEAR_ERROR(&Stmt->Error);
@@ -1225,19 +1232,22 @@ SQLRETURN MADB_StmtForeignKeys(MADB_Stmt *Stmt, char *PKCatalogName, SQLSMALLINT
           {
             unionAll= true;
           }
+          auto sanitizedLength= std::min<unsigned long>(rowLength[0], NAME_LEN);
           // We don't need AddOaOrIdCondition here - we know how to make it
           if (refSchemaCond)
           {
-            memcpy(namedSchemaCondition + 2/*='*/, row[0], rowLength[0]);
-            namedSchemaCondition[rowLength[0] + 2]= '\'';
-            namedSchemaCondition[rowLength[0] + 3]= '\0';
+            mysql_real_escape_string(Stmt->Connection->mariadb, namedSchemaCondition + 2/*='*/, row[0],
+              sanitizedLength);
+            namedSchemaCondition[sanitizedLength + 2]= '\'';
+            namedSchemaCondition[sanitizedLength + 3]= '\0';
             localSchemaCond= namedSchemaCondition;
           }
           else
           {
-            memcpy(namedRefSchemaCondition + 2/*='*/, row[0], rowLength[0]);
-            namedRefSchemaCondition[rowLength[0] + 2]= '\'';
-            namedRefSchemaCondition[rowLength[0] + 3]= '\0';
+            mysql_real_escape_string(Stmt->Connection->mariadb, namedRefSchemaCondition + 2/*='*/, row[0],
+              sanitizedLength);
+            namedRefSchemaCondition[sanitizedLength + 2]= '\'';
+            namedRefSchemaCondition[sanitizedLength + 3]= '\0';
             localRefSchemaCond= namedRefSchemaCondition;
           }
           constructFKquery(query, part1, localRefSchemaCond, part2, localSchemaCond, part3);

@@ -21,22 +21,24 @@
 
 #include "ResultSetMetaData.h"
 #include "interface/ResultSet.h"
+#include "class/Protocol.h"
 
 extern MARIADB_CHARSET_INFO*  DmUnicodeCs;
 
-char* MADB_GetTableName(MADB_Stmt *Stmt)
+/* Both getters return reference to the name cached in the Stmt. The name is empty(null array) if it could not be determined */
+const mariadb::bytes_view& MADB_GetTableName(MADB_Stmt *Stmt)
 {
-  char *TableName= nullptr;
+  const char *TableName= nullptr;
   uint32_t  i= 0, colCount= 0;
   const MYSQL_FIELD *Field= nullptr;
 
-  if (Stmt->TableName && Stmt->TableName[0])
+  if (Stmt->TableName.arr != nullptr)
   {
     return Stmt->TableName;
   }
   if (!Stmt->rs)
   {
-    return nullptr;
+    return Stmt->TableName;
   }
 
   colCount= Stmt->metadata->getColumnCount();
@@ -52,65 +54,60 @@ char* MADB_GetTableName(MADB_Stmt *Stmt)
       if (strcmp(TableName, Field[i].org_table))
       {
         MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify unique table name", 0);
-        return nullptr;
+        return Stmt->TableName;
       }
     }
   }
-  if (TableName)
+  if (TableName && TableName[0])
   {
-    Stmt->TableName= _strdup(TableName);
+    Stmt->TableName= mariadb::bytes_view(static_cast<int64_t>(strlen(TableName)), TableName);
   }
   return Stmt->TableName;
 }
 
 
-char* MADB_GetCatalogName(MADB_Stmt *Stmt)
+const mariadb::bytes_view& MADB_GetCatalogName(MADB_Stmt *Stmt)
 {
-  char *CatalogName= nullptr;
+  const char *CatalogName= nullptr;
   uint32_t i= 0, colCount= 0;
   const MYSQL_FIELD* Field= nullptr;
 
-  if (Stmt->CatalogName && Stmt->CatalogName[0])
+  if (Stmt->CatalogName.arr != nullptr)
   {
     return Stmt->CatalogName;
   }
   if (!Stmt->metadata)
   {
-    return nullptr;
+    return Stmt->CatalogName;
   }
 
   colCount= Stmt->metadata->getColumnCount();
   Field= Stmt->metadata->getFields();
   for (i=0; i < colCount; i++)
   {
-    if (Field[i].org_table)
+    if (Field[i].org_table && Field[i].db)
     {
       if (!CatalogName)
         CatalogName= Field[i].db;
       if (strcmp(CatalogName, Field[i].db))
       {
         MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify unique catalog name", 0);
-        return nullptr;
+        return Stmt->CatalogName;
       }
     }
   }
-  if (CatalogName)
+  if (CatalogName && CatalogName[0])
   {
-    Stmt->CatalogName= _strdup(CatalogName);
+    Stmt->CatalogName= mariadb::bytes_view(strlen(CatalogName), CatalogName);
   }
   return Stmt->CatalogName;
 }
 
 
-my_bool MADB_DynStrAppendQuoted(MADB_DynString *DynString, char *String)
+bool MADB_DynStrAppendQuoted(MADB_Dbc *dbc, MADB_DynString *DynString, char *String, unsigned int Length)
 {
-  if (MADB_DynstrAppendMem(DynString, "`", 1) ||
-    MADB_DynstrAppend(DynString, String) ||
-    MADB_DynstrAppendMem(DynString, "`", 1))
-  {
-    return TRUE;
-  }
-  return FALSE;
+  auto escaped= dbc->guard->quoteIdentifier({ String, Length });
+  return MADB_DynstrAppendMem(DynString, escaped.data(), escaped.size());
 }
 
 bool MADB_DynStrUpdateSet(MADB_Stmt* Stmt, SQLString& DynString)
@@ -139,7 +136,7 @@ bool MADB_DynStrUpdateSet(MADB_Stmt* Stmt, SQLString& DynString)
     {
       DynString.append(1, ',');
     }
-    DynString.append(1, '`').append(Field[i].org_name).append("`=? ");
+    DynString.append(Stmt->Connection->guard->quoteIdentifier({ Field[i].org_name, Field[i].org_name_length })).append("=? ");
   }
   if (IgnoredColumns == Stmt->metadata->getColumnCount())
   {
@@ -179,7 +176,7 @@ my_bool MADB_DynStrInsertSet(MADB_Stmt *Stmt, MADB_DynString *DynString)
         (MADB_DYNAPPENDCONST(DynString, ",") || MADB_DYNAPPENDCONST(&ColVals, ",")))
       goto dynerror;
 
-    if (MADB_DynStrAppendQuoted(DynString, Field[i].org_name) ||
+    if (MADB_DynStrAppendQuoted(Stmt->Connection, DynString, Field[i].org_name, Field[i].org_name_length) ||
         MADB_DYNAPPENDCONST(&ColVals, "?"))
        goto dynerror;
 
@@ -215,7 +212,7 @@ my_bool MADB_DynStrGetColumns(MADB_Stmt *Stmt, MADB_DynString *DynString)
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, nullptr, 0);
       return TRUE;
     }
-    if (MADB_DynStrAppendQuoted(DynString, Field[i].org_name))
+    if (MADB_DynStrAppendQuoted(Stmt->Connection, DynString, Field[i].org_name, Field[i].org_name_length))
     {
       MADB_SetError(&Stmt->Error, MADB_ERR_HY001, nullptr, 0);
       return TRUE;
@@ -230,7 +227,7 @@ my_bool MADB_DynStrGetColumns(MADB_Stmt *Stmt, MADB_DynString *DynString)
 }
 
 /* Building WHERE clause based on current row for positional opwration */
-bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, SQLString &DynString, char *TableName, bool ParameterMarkers)
+bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, SQLString &DynString, const mariadb::bytes_view& TableName, bool ParameterMarkers)
 {
   int UniqueCount=0, PrimaryCount= 0, TotalPrimaryCount= 0, TotalUniqueCount= 0, TotalTableFieldCount= 0;
   int i, Flag= 0, IndexArrIdx= 0;
@@ -264,7 +261,7 @@ bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, SQLString &DynString, char *TableName,
       }
     }
 
-    TotalTableFieldCount= MADB_KeyTypeCount(Stmt->Connection, TableName, &TotalPrimaryCount, &TotalUniqueCount);
+    TotalTableFieldCount= MADB_KeyTypeCount(Stmt->Connection, MADB_GetCatalogName(Stmt), TableName, &TotalPrimaryCount, &TotalUniqueCount);
 
     if (TotalTableFieldCount < 0)
     {
@@ -342,7 +339,7 @@ bool MADB_DynStrGetWhere(MADB_Stmt *Stmt, SQLString &DynString, char *TableName,
         /* Complicated(aka silly) way not to introduce another variable to store arr index for writing to the arr */
         Stmt->UniqueIndex[Stmt->UniqueIndex[0] - (--TotalUniqueCount)]= i;
       }
-      DynString.append(" AND `").append(field->org_name).append(1, '`');
+      DynString.append(" AND ").append(Stmt->Connection->guard->quoteIdentifier({ field->org_name, field->org_name_length }));
 
       if (ParameterMarkers)
       {

@@ -75,26 +75,22 @@ int  MADB_GetWCharType(int Type)
 
 /* Returns total number of columns, and columns count in the primary key and in the unique key
    TODO: if there are >1 of unique keys, this will go wrong */
-int MADB_KeyTypeCount(MADB_Dbc *Connection, char *TableName, int *PrimaryKeysCount, int *UniqueKeysCount)
+int MADB_KeyTypeCount(MADB_Dbc *Connection, const mariadb::bytes_view& CatalogName, const mariadb::bytes_view& TableName, int *PrimaryKeysCount, int *UniqueKeysCount)
 {
   int         Count= -1;
   int         i;
-  char        StmtStr[512];
-  char        *p= StmtStr;
-  char        Database[68]= {'\0'};
   MYSQL_RES   *Res;
   MYSQL_FIELD *Field;
-  
-  // It shouldn't be current but the one from the query
-  Connection->GetAttr(SQL_ATTR_CURRENT_CATALOG, Database, sizeof(Database), NULL, FALSE);
-  p+= snprintf(p, sizeof(StmtStr), "SELECT * FROM ");
-  if (Database[0] != '\0')
+
+  /* quoteIdentifier adds the quotes itself */
+  SQLString query("SELECT * FROM ");
+  if (CatalogName.arr != nullptr && CatalogName.size() > 0)
   {
-    p+= snprintf(p, sizeof(StmtStr) - (p - StmtStr), "`%s`.", Database);
+    query.append(Connection->guard->quoteIdentifier(SQLString(CatalogName.arr, CatalogName.size()))).append(1, '.');
   }
-  p+= snprintf(p, sizeof(StmtStr) - (p - StmtStr), "%s LIMIT 0", TableName);
+  query.append(Connection->guard->quoteIdentifier(SQLString(TableName.arr, TableName.size()))).append(" LIMIT 0");
   std::lock_guard<std::mutex> localScopeLock(Connection->guard->getLock());
-  Connection->guard->safeRealQuery({StmtStr, (std::size_t)(p - StmtStr)});
+  Connection->guard->safeRealQuery(query);
   if ((Res= mysql_store_result(Connection->mariadb)) != nullptr)
   {
     Count= mysql_field_count(Connection->mariadb);
@@ -252,9 +248,19 @@ MYSQL_RES *MADB_GetDefaultColumnValues(MADB_Stmt *Stmt, const MYSQL_FIELD *field
 {
   SQLString DynStr("SELECT COLUMN_NAME, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='");
   unsigned int i;
+  MYSQL* mariadb= Stmt->Connection->mariadb;
+  /* Worst case for the escaped string is 2*length + 1 */
+  auto appendEscaped= [mariadb](SQLString& dest, const char* value, unsigned int len)
+  {
+    std::vector<char> escaped(2*len + 1);
+    dest.append(escaped.data(), mysql_real_escape_string(mariadb, escaped.data(), value, len));
+  };
 
   DynStr.reserve(512);
-  DynStr.append(fields[0].db).append("' AND TABLE_NAME='").append(fields[0].org_table).append("' AND COLUMN_NAME IN (");
+  appendEscaped(DynStr, fields[0].db, fields[0].db_length);
+  DynStr.append("' AND TABLE_NAME='");
+  appendEscaped(DynStr, fields[0].org_table, fields[0].org_table_length);
+  DynStr.append("' AND COLUMN_NAME IN (");
 
   for (i= 0; i < Stmt->metadata->getColumnCount(); i++)
   {
@@ -264,7 +270,9 @@ MYSQL_RES *MADB_GetDefaultColumnValues(MADB_Stmt *Stmt, const MYSQL_FIELD *field
     {
       continue;
     }
-    DynStr.append(i > 0 ? ",'" : "'").append(fields[i].org_name).append("'");
+    DynStr.append(i > 0 ? ",'" : "'");
+    appendEscaped(DynStr, fields[i].org_name, fields[i].org_name_length);
+    DynStr.append("'");
   }
   DynStr.append(") AND COLUMN_DEFAULT IS NOT NULL");
 
@@ -1135,11 +1143,16 @@ size_t MADB_GetHexString(char *BinaryBuffer, size_t BinaryLength,
 
 SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
 {
-  char      *TableName=   MADB_GetTableName(Stmt);
-  char      *CatalogName= MADB_GetCatalogName(Stmt);
+  const mariadb::bytes_view& TableName=   MADB_GetTableName(Stmt);
+  const mariadb::bytes_view& CatalogName= MADB_GetCatalogName(Stmt);
   SQLString Query;
 
   MADB_CLEAR_ERROR(&Stmt->Error);
+
+  if (TableName.arr == nullptr || CatalogName.arr == nullptr)
+  {
+    return MADB_SetError(&Stmt->Error, MADB_ERR_HY000, "Couldn't identify table or catalog name for the updatable cursor", 0);
+  }
 
   if (Stmt->DaeStmt)
   {
@@ -1151,12 +1164,16 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
     return MADB_CopyError(&Stmt->Error, &Stmt->Connection->Error);
   }
 
+  /* quoteIdentifier adds the quotes and escapes the quote characters in the name */
+  SQLString QualifiedName= Stmt->Connection->guard->quoteIdentifier(SQLString(CatalogName.arr, CatalogName.size()));
+  QualifiedName.append(1, '.').append(Stmt->Connection->guard->quoteIdentifier(SQLString(TableName.arr, TableName.size())));
+
   Query.reserve(1024);
   switch(Operation)
   {
   case SQL_ADD:
     // Should it really be CatalogName
-    Query.assign("INSERT INTO `").append(CatalogName).append("`.`").append(TableName).append(1,'`');
+    Query.assign("INSERT INTO ").append(QualifiedName);
     if (MADB_DynStrUpdateSet(Stmt, Query))
     {
       return Stmt->Error.ReturnValue;
@@ -1164,7 +1181,7 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
     Stmt->DataExecutionType= MADB_DAE_ADD;
     break;
   case SQL_DELETE:
-    Query.assign("DELETE FROM `").append(CatalogName).append("`.`").append(TableName).append(1, '`');
+    Query.assign("DELETE FROM ").append(QualifiedName);
     if (MADB_DynStrGetWhere(Stmt, Query, TableName, false))
     {
       return Stmt->Error.ReturnValue;
@@ -1173,7 +1190,7 @@ SQLRETURN MADB_DaeStmt(MADB_Stmt *Stmt, SQLUSMALLINT Operation)
     Stmt->DataExecutionType= MADB_DAE_DELETE;
     break;
   case SQL_UPDATE:
-    Query.assign("UPDATE `").append(CatalogName).append("`.`").append(TableName).append(1, '`');
+    Query.assign("UPDATE ").append(QualifiedName);
     if (MADB_DynStrUpdateSet(Stmt, Query) || MADB_DynStrGetWhere(Stmt, Query, TableName, false))
     {
       return Stmt->Error.ReturnValue;

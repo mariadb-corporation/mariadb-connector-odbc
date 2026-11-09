@@ -318,9 +318,10 @@ struct MADB_Stmt
   MYSQL_BIND                *params= nullptr;
   unsigned long             *CharOffset= nullptr;
   unsigned long             *Lengths= nullptr;
-  char                      *TableName= nullptr;
-  char                      *CatalogName= nullptr;
-  MADB_ShortTypeInfo        *ColsTypeFixArr= nullptr;
+  /* Own the names(negative length), null if not determined yet */
+  mariadb::bytes_view       TableName;
+  mariadb::bytes_view       CatalogName;
+  MADB_ShortTypeInfo       *ColsTypeFixArr= nullptr;
   /* Application Descriptors */
   MADB_Desc *Apd= nullptr;
   MADB_Desc *Ard= nullptr;
