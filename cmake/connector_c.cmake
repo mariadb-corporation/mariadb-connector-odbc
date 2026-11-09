@@ -44,4 +44,18 @@ SET(MARIADB_UNIX_ADDR ${MYSQL_UNIX_ADDR})
 
 MESSAGE("== Configuring MariaDB Connector/C")
 ADD_DEFINITIONS(-DWIN32_LEAN_AND_MEAN)
+
+# The /RTCc check (loss of data on a cast to a smaller type) is for the connector's own code only. The submodule has code like
+# "char c= (i & 0xFF);" that is fine by design, but new VS versions abort on it. The flags are cache variables, thus
+# the normal variables below shadow them for the C/C directory scope, and are unset afterwards to restore the originals
+IF(MSVC)
+  FOREACH(_lang C CXX)
+    STRING(REPLACE "/RTCc" "" CMAKE_${_lang}_FLAGS_DEBUG "${CMAKE_${_lang}_FLAGS_DEBUG}")
+  ENDFOREACH()
+ENDIF()
 ADD_SUBDIRECTORY(libmariadb EXCLUDE_FROM_ALL)
+IF(MSVC)
+  FOREACH(_lang C CXX)
+    UNSET(CMAKE_${_lang}_FLAGS_DEBUG)
+  ENDFOREACH()
+ENDIF()

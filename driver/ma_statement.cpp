@@ -1726,13 +1726,16 @@ void MADB_Stmt::PrepareBind(int32_t RowNumber)
           break;
         }
       default:
+      {
         /* In worst case for 2 bytes of UTF16 in result, we need 3 bytes of utf8.
             For ASCII  we need 2 times less(for 2 bytes of UTF16 - 1 byte UTF8,
             in other cases we need same 2 of 4 bytes. */
-        ArdRec->InternalBuffer=        (char *)MADB_CALLOC((size_t)((ArdRec->OctetLength) * 1.5));
+        size_t clientBufferSize=       (size_t)((ArdRec->OctetLength + 1) * 1.5);
+        ArdRec->InternalBuffer=        (char *)MADB_CALLOC(clientBufferSize);
         result[i].buffer=        ArdRec->InternalBuffer;
-        result[i].buffer_length= (unsigned long)(ArdRec->OctetLength * 1.5);
+        result[i].buffer_length= (unsigned long)clientBufferSize;
         result[i].buffer_type=   MYSQL_TYPE_STRING;
+      }
       }
       break;
     case SQL_C_CHAR:
@@ -2071,10 +2074,33 @@ SQLRETURN MADB_Stmt::FixFetchedValues(int RowNumber, int64_t SaveCursor)
         case SQL_C_WCHAR:
         {
           SQLLEN CharLen= *result[i].length;
-          /* If app buffer len(ArdRec->OctetLength) == 0, we don't have to write there anything.
-           * Besides we had allocated buffer of 1. And if we try to calculate chars number based on the result string
-           * full length from *result[i].length, it can get reading past the end of allocated buffer.
-           */
+
+          /* The internal buffer was allocated based on the size of the application's buffer/column metadata, and thus the fetched
+           * value may have been truncated there, while length is the full length of the value. MADB_SetString needs the (whole)
+           * string, and its length, to evaluate the length of the result for the application. Reading *length bytes from the shorter
+           * buffer would read past its end. So we get the whole value. */
+          if (result[i].buffer_length > 0 && *result[i].length > result[i].buffer_length)
+          {
+            char *NewBuf= (char*)MADB_REALLOC(ArdRec->InternalBuffer, (size_t)*result[i].length + 1);
+
+            if (NewBuf == nullptr)
+            {
+              FieldRc= MADB_SetError(&Error, MADB_ERR_HY001, nullptr, 0);
+              CALC_ALL_FLDS_RC(aggRc, FieldRc);
+              break;
+            }
+            ArdRec->InternalBuffer=  NewBuf;
+            result[i].buffer=        NewBuf;
+            result[i].buffer_length= (unsigned long)*result[i].length + 1;
+
+            if (rs->get(&result[i], i, 0))
+            {
+              FieldRc= MADB_SetNativeError(&Error, SQL_HANDLE_STMT, stmt.get());
+              CALC_ALL_FLDS_RC(aggRc, FieldRc);
+              break;
+            }
+          }
+          /* If app buffer len(ArdRec->OctetLength) == 0, we don't have to write there anything. */
           if (ArdRec->OctetLength)
           {
             CharLen= MADB_SetString(&Connection->Charset, DataPtr, ArdRec->OctetLength / sizeof(SQLWCHAR), (char *)result[i].buffer,
@@ -2092,7 +2118,6 @@ SQLRETURN MADB_Stmt::FixFetchedValues(int RowNumber, int64_t SaveCursor)
           {
             CharLen= *result[i].length;
           }
-          /* Not quite right */
           *LengthPtr= CharLen*sizeof(SQLWCHAR);
         }
         break;

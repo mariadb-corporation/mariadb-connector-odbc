@@ -1262,4 +1262,3 @@ SQLRETURN MADB_StmtForeignKeys(MADB_Stmt *Stmt, char *PKCatalogName, SQLSMALLINT
     static_cast<SQLINTEGER>(finalQuery.length()));
 }
 /* }}} */
-
