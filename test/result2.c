@@ -1666,6 +1666,56 @@ ODBC_TEST(t_largerpacket)
 }
 
 
+/* ODBC-517 SQLGetData with unsigned C types for the values of unsigned columns, that are out of the range of
+   the signed counterpart type. Each column/type is checked, all the mismatches are reported */
+ODBC_TEST(t_odbc517)
+{
+  SQLCHAR      tiny;
+  SQLUSMALLINT shortval;
+  SQLUINTEGER  intval;
+  SQLUBIGINT   big;
+  SQLLEN       len;
+  SQLRETURN    rc;
+  SQLCHAR      state[6], msg[256];
+  SQLINTEGER   native;
+  int          i, failures= 0;
+  const SQLUBIGINT tinyVals[]=  {127, 128, 200, 255};
+  const SQLUBIGINT smallVals[]= {32767, 32768, 40000, 65535};
+  const SQLUBIGINT intVals[]=   {2147483647ULL, 2147483648ULL, 3000000000ULL, 4294967295ULL};
+  const SQLUBIGINT bigVals[]=   {9223372036854775807ULL, 9223372036854775808ULL, 12000000000000000000ULL, 18446744073709551615ULL};
+
+#define CHECK_UNSIGNED(_col, _ctype, _var, _expected, _name)   _var= 0; len= 0;   rc= SQLGetData(Stmt, _col, _ctype, &_var, 0, &len);   if (!SQL_SUCCEEDED(rc))   {     SQLGetDiagRec(SQL_HANDLE_STMT, Stmt, 1, state, &native, msg, sizeof(msg), NULL);     diag("Row %d, %s: SQLGetData failed [%s] %s", i + 1, _name, state, msg);     ++failures;   }   else if (len == SQL_NULL_DATA || (SQLUBIGINT)_var != _expected)   {     diag("Row %d, %s: expected %llu, got %llu (len %lld)", i + 1, _name, (unsigned long long)_expected,       (unsigned long long)_var, (long long)len);     ++failures;   }
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc517");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc517(id int not null primary key, t tinyint unsigned not null, "
+    "s smallint unsigned not null, i int unsigned not null, b bigint unsigned not null)");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_odbc517 VALUES(1, 127, 32767, 2147483647, 9223372036854775807),"
+    "(2, 128, 32768, 2147483648, 9223372036854775808),"
+    "(3, 200, 40000, 3000000000, 12000000000000000000),"
+    "(4, 255, 65535, 4294967295, 18446744073709551615)");
+
+  OK_SIMPLE_STMT(Stmt, "SELECT t, s, i, b FROM t_odbc517 ORDER BY id");
+
+  for (i= 0; i < 4; ++i)
+  {
+    CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+    CHECK_UNSIGNED(1, SQL_C_UTINYINT,  tiny,   tinyVals[i],  "tinyint unsigned/SQL_C_UTINYINT");
+    CHECK_UNSIGNED(2, SQL_C_USHORT,    shortval, smallVals[i], "smallint unsigned/SQL_C_USHORT");
+    CHECK_UNSIGNED(3, SQL_C_ULONG,     intval, intVals[i],   "int unsigned/SQL_C_ULONG");
+    CHECK_UNSIGNED(4, SQL_C_UBIGINT,   big,    bigVals[i],   "bigint unsigned/SQL_C_UBIGINT");
+  }
+#undef CHECK_UNSIGNED
+  EXPECT_STMT(Stmt, SQLFetch(Stmt), SQL_NO_DATA);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc517");
+
+  FAIL_IF(failures > 0, "Some of the unsigned values have been read incorrectly");
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {t_bug32420, "t_bug32420"},
@@ -1700,6 +1750,7 @@ MA_ODBC_TESTS my_tests[]=
   {t_odbc214, "t_odbc214_medium"},
   {t_odbc350, "t_odbc350_bit_in_subquery"},
   {t_odbc429, "t_odbc429odbc425_moreresults_after_error"},
+  {t_odbc517, "t_odbc517_utinyint"},
   {t_largerpacket,"larger_max_packet"},
   {NULL, NULL}
 };

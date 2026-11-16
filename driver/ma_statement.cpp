@@ -3307,8 +3307,13 @@ SQLRETURN MADB_StmtGetData(SQLHSTMT     StatementHandle,
   catch (SQLException& e) {
     return MADB_FromException(Stmt->Error, e);
   }
-  catch (int32_t /*rc*/) {
-    return MADB_SetNativeError(&Stmt->Error, SQL_HANDLE_STMT, Stmt->stmt.get());
+  catch (int32_t rc) {
+    auto native_error= MADB_SetNativeError(&Stmt->Error, SQL_HANDLE_STMT, Stmt->stmt.get());
+    if (native_error == SQL_SUCCESS && rc == MYSQL_DATA_TRUNCATED) {
+      return MADB_SetError(&Stmt->Error, MADB_IsNumericType(OdbcType) ?
+        MADB_ERR_22003 : MADB_ERR_01004, nullptr, 0);
+    }
+    return native_error;
   }
   catch (std::invalid_argument &ia) {
     return MADB_SetError(&Stmt->Error, MADB_ERR_22018, ia.what(), 0);
