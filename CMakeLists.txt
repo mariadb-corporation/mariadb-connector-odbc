@@ -25,9 +25,9 @@ CMAKE_POLICY(SET CMP0048 NEW)
 #CMAKE_POLICY(SET CMP0057 NEW)
 CMAKE_POLICY(SET CMP0054 NEW)
 
-PROJECT(mariadb_connector_odbc C)
-
 CMAKE_MINIMUM_REQUIRED(VERSION 3.5.1)
+
+PROJECT(mariadb_connector_odbc C)
 
 GET_PROPERTY(MAODBC_LANGUAGES GLOBAL PROPERTY ENABLED_LANGUAGES)
 # We don't need RC for what we need MAODBC_LANGUAGES for
@@ -492,7 +492,6 @@ IF(WIN32)
                                       -P ${CMAKE_SOURCE_DIR}/cmake/ConfigureFile.cmake)
                                     
     ENDIF()
-    ADD_SUBDIRECTORY(packaging/windows)
   ELSE()
     MESSAGE(STATUS "MSI package won't be generated - WITH_MSI=${WITH_MSI}")
   ENDIF()
@@ -602,6 +601,9 @@ ENDIF()
 
 # Packaging
 INCLUDE(packaging)
+IF(WITH_MSI)
+  ADD_SUBDIRECTORY(packaging/windows)
+ENDIF()
 MESSAGE(STATUS "License File: ${CPACK_RESOURCE_FILE_LICENSE}")
 MESSAGE(STATUS "ReadMe File: ${CPACK_PACKAGE_DESCRIPTION_FILE}")
 MESSAGE(STATUS "Source Package Filename: ${CPACK_SOURCE_PACKAGE_FILE_NAME}.${CPACK_SOURCE_GENERATOR}")
