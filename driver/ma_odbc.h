@@ -318,6 +318,7 @@ struct MADB_Stmt
   MYSQL_BIND                *params= nullptr;
   unsigned long             *CharOffset= nullptr;
   unsigned long             *Lengths= nullptr;
+  int32_t                   GetDataColumn= -1;
   /* Own the names(negative length), null if not determined yet */
   mariadb::bytes_view       TableName;
   mariadb::bytes_view       CatalogName;
