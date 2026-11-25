@@ -331,7 +331,7 @@ struct st_ma_odbc_stmt
   my_bool                   PositionedCommand;
   my_bool                   RebindParams;
   my_bool                   bind_done;
-  my_bool                   canceled;
+  unsigned char             CancelState;      /* What SQLCancel has to do, one of MADB_CANCEL_*. Accessed under CancelDropSwitch only */
 };
 
 enum MADB_AppType{

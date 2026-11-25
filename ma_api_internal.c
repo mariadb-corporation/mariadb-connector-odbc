@@ -151,49 +151,31 @@ SQLRETURN MA_SQLCancel(SQLHSTMT StatementHandle)
   // We can release the lock. SQL_DROP will get it, but stop at the Stmt->CancelDropSwitch
   // that we already own
   LeaveCriticalSection(&globalLock);
-  MADB_CLEAR_ERROR(&Stmt->Error);
+  /* The error of the statement is not cleared here - other thread can be setting or reading it */
 
   MDBUG_C_ENTER(Stmt->Connection, "SQLCancel");
   MDBUG_C_DUMP(Stmt->Connection, Stmt, 0x);
 
-  /* In ODBC 2.x, if an application calls SQLCancel when no processing is being done on the statement,
-     SQLCancel has the same effect as SQLFreeStmt with the SQL_CLOSE option */
-  if (Stmt->Connection->Environment->OdbcVersion == SQL_OV_ODBC2)
+  /* The query of the statement is being executed, or its streamed resultset is not read to the end - killing it
+     at the server. That is done once. CancelState is protected by CancelDropSwitch, that we own */
+  if (Stmt->CancelState == MADB_CANCEL_KILLABLE)
   {
-    // Leaving locking and killing part here for compatibility. cuz we had it. TODO: but something to be removed in next version
-    if (TryEnterCriticalSection(&Stmt->Connection->cs))
-    {
-      MADB_CloseCursor(Stmt);
-      UNLOCK_MARIADB(Stmt->Connection);
-    }
-    else
-    {
-      ret= MADB_KillAtServer(Stmt);
-    }
+    Stmt->CancelState= MADB_CANCEL_KILLED;
+    ret= MADB_KillAtServer(Stmt);
   }
-  else /* if application is ODBC3 */
+  else if (Stmt->CancelState == MADB_CANCEL_NONE)
   {
-    /* SQLCancel can cancel the following types of processing on a statement:
-       - A function running asynchronously on the statement -- those we do not have
-       - A function on a statement that needs data -- so first check this and reset it if needed
-       - A function running on the statement on another thread -- or killing process on server otherwise */
+    /* A function on a statement that needs data */
     if (Stmt->PutParam > MADB_NO_DATA_NEEDED && !DAE_DONE(Stmt))
     {
       RESET_DAE_STATUS(Stmt);
-    } // Else we are canceling function running in other thread.
-    else if (TryEnterCriticalSection(&Stmt->Connection->cs))
-    {
-      Stmt->canceled= '\1';
-      /* "If a SQL statement is being executed when SQLCancel is called on another thread to cancel the
-          statement execution, it is possible for the execution to succeed and return SQL_SUCCESS while the
-          cancel is also successful. In this case, the Driver Manager assumes that the cursor opened by the
-          statement execution is closed by the cancel, so the application will not be able to use the cursor."
-       */
-      MADB_CloseCursor(Stmt);
-      UNLOCK_MARIADB(Stmt->Connection);
     }
-    else {
-      ret= MADB_KillAtServer(Stmt);
+    /* Nothing of the statement is running. In ODBC 3.x SQLCancel has no effect then. In 2.x it has the same effect as
+       SQLFreeStmt with the SQL_CLOSE option, but the statement can be in use in other thread right now, so the cursor
+       is not closed here - that thread does that in its next call on the statement */
+    else if (Stmt->Connection->Environment->OdbcVersion == SQL_OV_ODBC2)
+    {
+      Stmt->CancelState= MADB_CANCEL_CLOSE;
     }
   }
   LeaveCriticalSection(&Stmt->CancelDropSwitch);

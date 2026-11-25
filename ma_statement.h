@@ -138,11 +138,30 @@ void         MADB_CloseCursor       (MADB_Stmt *Stmt);
 #define MADB_STMT_IS_STREAMING(_a) ((_a)->Connection->Streamer == _a)
 /* Set given Stmt handle as s current RS streamer on the connection */
 #define MADB_STMT_SET_CURRENT_STREAMER(_a) (_a)->Connection->Streamer= (_a)
-#define CANCEL_EXECUTION_IF_NEEDED(aStmt) do { if ((aStmt)->canceled) {\
-  (aStmt)->canceled= FALSE;\
-  UNLOCK_MARIADB(aStmt->Connection);\
-  return MADB_SetError(&aStmt->Error, MADB_ERR_HY008, "Execution canceled by command from other thread", 0);\
-}} while(0)
-#define RESET_CANCELED(aStmt) EnterCriticalSection(&(aStmt)->CancelDropSwitch);\
-(aStmt)->canceled= FALSE;LeaveCriticalSection(&(aStmt)->CancelDropSwitch)
-#endif
+/* What SQLCancel, called from other thread, has to do for the statement, or has done already. SQLCancel changes only this
+   state - the statement can be in use in other thread at that moment, and everything else is left to that thread.
+   The state is read and changed only under Stmt->CancelDropSwitch */
+enum {
+  MADB_CANCEL_NONE= 0,  /* Nothing of the statement is running on the server. SQLCancel has no effect, or in ODBC 2.x requests closing of the cursor */
+  MADB_CANCEL_KILLABLE, /* Its query is being executed, or its streamed resultset is not read to the end - KILL at the server */
+  MADB_CANCEL_KILLED,   /* The same, but KILL has been sent already. The late KILL could hit the next query on the connection */
+  MADB_CANCEL_CLOSE     /* Closing of the cursor has been requested(ODBC 2.x) */
+};
+
+/* For the thread that owns the statement, and only in the beginning of API function - nothing may be using the cursor.
+   Closes the cursor, if SQLCancel has requested that */
+void MADB_StmtCloseIfCanceled(MADB_Stmt *Stmt);
+/* Sets the state to MADB_CANCEL_NONE */
+void MADB_StmtNothingToCancel(MADB_Stmt *Stmt);
+/* The (streamed)resultset is read to the end - nothing to kill any more */
+void MADB_StmtResultsetFullyRead(MADB_Stmt *Stmt);
+/* Returns current cancel state */
+unsigned char MADB_StmtGetCancelState(MADB_Stmt *Stmt);
+/* Makes the statement killable for the time of the execution, and after it - while its streamed resultset is not read to the end.
+   Enter and Leave have to be called in pair */
+void MADB_KillableScopeEnter(MADB_Stmt *Stmt);
+void MADB_KillableScopeLeave(MADB_Stmt *Stmt);
+#define MADB_STMT_CLOSE_IF_CANCELED(aStmt) MADB_StmtCloseIfCanceled(aStmt)
+#define MADB_STMT_NOTHING_TO_CANCEL(aStmt) MADB_StmtNothingToCancel(aStmt)
+
+#endif /* _ma_statement_h_ */

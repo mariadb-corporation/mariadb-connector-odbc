@@ -234,14 +234,18 @@ SQLRETURN MADB_RealQuery(MADB_Dbc* Dbc, char* StatementText, size_t TextLength, 
 SQLRETURN MADB_ExecuteQuery(MADB_Stmt* Stmt, char* StatementText, size_t TextLength)
 {
   LOCK_MARIADB(Stmt->Connection);
-  CANCEL_EXECUTION_IF_NEEDED(Stmt);
+  /* SQLCancel came before the query is sent - there is nothing to kill on the server yet, so not sending it */
+  if (MADB_StmtGetCancelState(Stmt) == MADB_CANCEL_KILLED)
+  {
+    UNLOCK_MARIADB(Stmt->Connection);
+    return MADB_SetError(&Stmt->Error, MADB_ERR_HY008, NULL, 0);
+  }
 
   if (SQL_SUCCEEDED(MADB_RealQuery(Stmt->Connection, StatementText, TextLength, &Stmt->Error)))
   {
     Stmt->AffectedRows= mysql_affected_rows(Stmt->Connection->mariadb);
   }
   UNLOCK_MARIADB(Stmt->Connection);
-  Stmt->canceled= FALSE;
   return Stmt->Error.ReturnValue;
 }
 /* }}} */
@@ -297,6 +301,66 @@ void ResetMetadata(MYSQL_RES** metadata, MYSQL_RES* new_metadata)
 }
 /* }}} */
 
+/* {{{ Cancel state handling. The state is shared with SQLCancel called from other thread, and is accessed under CancelDropSwitch */
+unsigned char MADB_StmtGetCancelState(MADB_Stmt *Stmt)
+{
+  unsigned char state;
+
+  EnterCriticalSection(&Stmt->CancelDropSwitch);
+  state= Stmt->CancelState;
+  LeaveCriticalSection(&Stmt->CancelDropSwitch);
+  return state;
+}
+
+void MADB_StmtNothingToCancel(MADB_Stmt *Stmt)
+{
+  EnterCriticalSection(&Stmt->CancelDropSwitch);
+  Stmt->CancelState= MADB_CANCEL_NONE;
+  LeaveCriticalSection(&Stmt->CancelDropSwitch);
+}
+
+void MADB_StmtCloseIfCanceled(MADB_Stmt *Stmt)
+{
+  if (MADB_StmtGetCancelState(Stmt) > MADB_CANCEL_KILLABLE)
+  {
+    LOCK_MARIADB(Stmt->Connection);
+    MADB_CloseCursor(Stmt);
+    UNLOCK_MARIADB(Stmt->Connection);
+  }
+}
+
+/* The (streamed)resultset is read to the end - nothing to kill any more */
+void MADB_StmtResultsetFullyRead(MADB_Stmt *Stmt)
+{
+  EnterCriticalSection(&Stmt->CancelDropSwitch);
+  if (Stmt->CancelState == MADB_CANCEL_KILLABLE)
+  {
+    Stmt->CancelState= MADB_CANCEL_NONE;
+  }
+  LeaveCriticalSection(&Stmt->CancelDropSwitch);
+}
+
+void MADB_KillableScopeEnter(MADB_Stmt *Stmt)
+{
+  EnterCriticalSection(&Stmt->CancelDropSwitch);
+  /* If it is killed already, then it is the scope inside of other scope */
+  if (Stmt->CancelState != MADB_CANCEL_KILLED)
+  {
+    Stmt->CancelState= MADB_CANCEL_KILLABLE;
+  }
+  LeaveCriticalSection(&Stmt->CancelDropSwitch);
+}
+
+void MADB_KillableScopeLeave(MADB_Stmt *Stmt)
+{
+  /* While streamed resultset is not read to the end, the query is still running on the server and can be killed */
+  if (!MADB_STMT_IS_STREAMING(Stmt))
+  {
+    MADB_StmtNothingToCancel(Stmt);
+  }
+}
+/* }}} */
+
 /* {{{ MADB_CloseCursor
  * Not locking function that does everything needed to close cursoe aka SQLFreeStmt(SQL_CLOSE)
  * Main reason is SQLCancel that acquires the lock and should not release it close cursor
@@ -345,6 +409,7 @@ void MADB_CloseCursor(MADB_Stmt *Stmt)
       MakeStmtStreamer(Stmt);
     }
   }
+  MADB_STMT_NOTHING_TO_CANCEL(Stmt);
 }
 /* }}} */
 
@@ -550,6 +615,7 @@ MYSQL_RES* FetchMetadata(MADB_Stmt *Stmt)
 /* {{{ MADB_StmtReset - reseting Stmt handler for new use. Has to be called inside a lock */
 SQLRETURN MADB_StmtReset(MADB_Stmt* Stmt)
 {
+  MADB_STMT_NOTHING_TO_CANCEL(Stmt);
   if (!QUERY_IS_MULTISTMT(Stmt->Query) || Stmt->MultiStmts == NULL)
   {
     if (Stmt->State > MADB_SS_PREPARED)
@@ -1280,6 +1346,12 @@ SQLRETURN MADB_DoExecute(MADB_Stmt *Stmt, BOOL ExecDirect, BOOL ParamsPushed)
 {
   SQLRETURN ret= SQL_SUCCESS;
 
+  /* SQLCancel came before the query is sent - there is nothing to kill on the server yet, so not sending it */
+  if (MADB_StmtGetCancelState(Stmt) == MADB_CANCEL_KILLED)
+  {
+    return MADB_SetError(&Stmt->Error, MADB_ERR_HY008, NULL, 0);
+  }
+
   /**************************** mysql_stmt_bind_param **********************************/
   if (!ParamsPushed)
   {
@@ -1347,8 +1419,8 @@ void MADB_SetStatusArray(MADB_Stmt *Stmt, SQLUSMALLINT Status)
 if      (_row_num == 0)                  _accumulated_rc= _cur_row_rc;\
 else if (_cur_row_rc != _accumulated_rc) _accumulated_rc= SQL_SUCCESS_WITH_INFO
 
-/* {{{ MADB_StmtExecute */
-SQLRETURN MADB_StmtExecute(MADB_Stmt *Stmt, BOOL ExecDirect)
+/* {{{ MADB_StmtExecuteInternal */
+static SQLRETURN MADB_StmtExecuteInternal(MADB_Stmt *Stmt, BOOL ExecDirect)
 {
   unsigned int          i;
   MYSQL_RES   *DefaultResult= NULL;
@@ -1420,9 +1492,6 @@ SQLRETURN MADB_StmtExecute(MADB_Stmt *Stmt, BOOL ExecDirect)
     UNLOCK_MARIADB(Stmt->Connection);
     return Stmt->Error.ReturnValue;
   }
-  /* Interrupting execution if the flag has been set */
-  CANCEL_EXECUTION_IF_NEEDED(Stmt);
-
   Stmt->AffectedRows= 0;
 
   //  If param array had DAE, we can have Execute called >1 time. We need to collect all rows and
@@ -1728,14 +1797,19 @@ end:
     else
       IntegralRc= SQL_ERROR;
   }
-  /* The flag is set under the lock. We checked it after acquired the lock here. If it's set now after we released the lock -
-   * means that SQLCancel got lock after we actulally finished execution here, and there is nothing to cancel already.
-   * Important to note, that we don't support sharing of statement between threads(SQLCances is the only case). Thus it can't
-   * be cancelation or execution in the yet another thread. If it is - it's not our problem.
-   * But it's important to reset the flag so we don't cancel something in the future it was not intended for.
-   */
-  Stmt->canceled= FALSE;
   return IntegralRc;
+}
+/* }}} */
+
+/* {{{ MADB_StmtExecute */
+SQLRETURN MADB_StmtExecute(MADB_Stmt *Stmt, BOOL ExecDirect)
+{
+  SQLRETURN ret;
+
+  MADB_KillableScopeEnter(Stmt);
+  ret= MADB_StmtExecuteInternal(Stmt, ExecDirect);
+  MADB_KillableScopeLeave(Stmt);
+  return ret;
 }
 /* }}} */
 
@@ -2692,6 +2766,7 @@ SQLRETURN MADB_StmtFetch(MADB_Stmt *Stmt)
       {
         UNLOCK_MARIADB(Stmt->Connection);
       }*/
+      MADB_StmtResultsetFullyRead(Stmt);
       return SQL_NO_DATA;
     }  /* End of switch on fetch result */
 
