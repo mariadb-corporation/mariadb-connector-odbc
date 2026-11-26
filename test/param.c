@@ -1716,6 +1716,178 @@ ODBC_TEST(odbc279)
 }
 
 
+ODBC_TEST(odbc450)
+{
+  char buffer[4002];
+  SQLLEN ind= SQL_DATA_AT_EXEC;
+  SQLPOINTER token= NULL;
+
+  memset(buffer, 'a', sizeof(buffer));
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc450");
+  OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE IF EXISTS ps_odbc450");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc450(mt MEDIUMTEXT)");
+  OK_SIMPLE_STMT(Stmt, "CREATE PROCEDURE ps_odbc450() SELECT 1 FROM DUAL;");
+
+  OK_SIMPLE_STMT(Stmt, "CALL ps_odbc450()");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  EXPECT_STMT(Stmt, SQLFetch(Stmt), SQL_NO_DATA);
+  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+  EXPECT_STMT(Stmt, SQLMoreResults(Stmt), SQL_NO_DATA);
+
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR,
+    SQL_LONGVARCHAR, 2147483647, 255, buffer, sizeof(buffer), &ind));
+
+  EXPECT_STMT(Stmt, SQLExecDirect(Stmt, "INSERT INTO t_odbc450 VALUES(?)", SQL_NTS),
+    SQL_NEED_DATA);
+  EXPECT_STMT(Stmt, SQLParamData(Stmt, &token), SQL_NEED_DATA);
+  CHECK_STMT_RC(Stmt, SQLPutData(Stmt, buffer, sizeof(buffer)));
+  CHECK_STMT_RC(Stmt, SQLParamData(Stmt, &token));
+
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  /* The crash occured here */
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_DROP));
+
+  CHECK_DBC_RC(Connection, SQLAllocStmt(Connection, &Stmt));
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc450");
+  OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE ps_odbc450");
+
+  return OK;
+}
+
+
+ODBC_TEST(odbc494_mbcs_binary_param_escaping)
+{
+  const char charsets[][6]= { "big5", "gbk", "sjis", "cp932" };
+  const SQLCHAR bData[]= { 0xa1, '\'', ' ', '+', ' ', '1', '0', ' ', '-', '-', ' ' };
+  SQLCHAR buff[sizeof(bData)];
+  size_t i;
+
+  for (i= 0; i < sizeof(charsets) / sizeof(charsets[0]); ++i)
+  {
+    SQLHANDLE dbh= NULL;
+    SQLHANDLE stmt= NULL;
+    SQLLEN len= sizeof(bData);
+    SQLLEN fetchedLen= 0;
+
+    diag("Testing charset %s", charsets[i]);
+    CHECK_ENV_RC(Env, SQLAllocConnect(Env, &dbh));
+    stmt= ConnectWithCharset(&dbh, charsets[i], "EDSERVER=0");
+    FAIL_IF(!stmt, "Could not establish connection");
+
+    CHECK_STMT_RC(stmt, SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_BINARY,
+      SQL_BINARY, sizeof(bData), 0, (SQLPOINTER)bData, sizeof(bData), &len));
+
+    CHECK_STMT_RC(stmt, SQLExecDirect(stmt, (SQLCHAR*)"SELECT ?", SQL_NTS));
+    CHECK_STMT_RC(stmt, SQLFetch(stmt));
+    CHECK_STMT_RC(stmt, SQLGetData(stmt, 1, SQL_C_BINARY, (SQLPOINTER)buff,
+      sizeof(buff), &fetchedLen));
+
+    is_num(fetchedLen, sizeof(bData));
+    FAIL_IF(memcmp((const void*)buff, (const void*)bData, sizeof(bData)) != 0,
+      "comparison failed");
+    EXPECT_STMT(stmt, SQLFetch(stmt), SQL_NO_DATA);
+
+    CHECK_STMT_RC(stmt, SQLFreeStmt(stmt, SQL_DROP));
+    CHECK_DBC_RC(dbh, SQLDisconnect(dbh));
+    CHECK_DBC_RC(dbh, SQLFreeConnect(dbh));
+  }
+
+  return OK;
+}
+
+
+/* The connector looks for parameter markers in the query, if it is not prepared on the server, and has to skip
+   comments for that. "--" begins the comment only if a whitespace or a control character follows it, and '/', that
+   closes the comment, does not begin the next one. Parameter markers after such sequences were lost, and
+   the query was sent to the server with '?' in it */
+ODBC_TEST(t_param_after_comment_like)
+{
+  SQLINTEGER param= 5;
+  unsigned int i;
+  struct {
+    const char *query;
+    int col1;
+    int col2; /* 0 - there is no 2nd column in the result */
+  } testCase[]= {{"SELECT 2--1, ?",        3, 5}, /* 2 minus signs */
+                 {"SELECT 5--?",          10, 0},
+                 {"SELECT 1 /* c */* ?",   5, 0}, /* Multiplication right after the comment */
+                 /* Real comments hide parameter markers as before */
+                 {"SELECT 1 -- c ?\n, ?",  1, 5},
+                 {"SELECT 1 --\n, ?",      1, 5},
+                 {"SELECT 1 --\tc ?\n, ?", 1, 5},
+                 {"SELECT 2 # c ?\n, ?",   2, 5},
+                 {"SELECT 3 /* ? */, ?",   3, 5},
+                 {"SELECT ?, 2 -- tail ?", 5, 2}};
+
+  for (i= 0; i < sizeof(testCase)/sizeof(testCase[0]); ++i)
+  {
+    CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 1, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &param, 0, NULL));
+    if (!SQL_SUCCEEDED(SQLExecDirect(Stmt, (SQLCHAR*)testCase[i].query, SQL_NTS)))
+    {
+      diag("The query failed: %s", testCase[i].query);
+      odbc_print_error(SQL_HANDLE_STMT, Stmt);
+      return FAIL;
+    }
+    CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+    is_num(my_fetch_int(Stmt, 1), testCase[i].col1);
+    if (testCase[i].col2 != 0)
+    {
+      is_num(my_fetch_int(Stmt, 2), testCase[i].col2);
+    }
+    CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+    CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_RESET_PARAMS));
+  }
+
+  /* '/' right after the comment start does not close it - there is no parameter in this query */
+  OK_SIMPLE_STMT(Stmt, "SELECT /*/ ? */ 7");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 7);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, (SQLCHAR*)"SELECT /*/ ? */ 7", SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLExecute(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 7);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  return OK;
+}
+
+
+/* The parser of the connector looks for the VALUES keyword to rewrite the batch of inserts as a single
+   INSERT ... VALUES (...), (...). It compared bytes as signed, and took the last byte of a multibyte character for
+   the keyword boundary. Thus "values" at the end of the table name was the keyword for it, and the batch failed with
+   the syntax error */
+ODBC_TEST(t_batch_values_after_multibyte)
+{
+  SQLINTEGER a[3]= {10, 20, 30};
+
+  /* The table name is "caf" + e with acute + "values". The Unicode connection is used with W calls, so the name goes to the
+     server as utf8 regardless of the system ANSI codepage the DM/driver would use for an ANSI connection */
+  OK_SIMPLE_STMTW(wStmt, WW("DROP TABLE IF EXISTS caf\u00e9values"));
+  OK_SIMPLE_STMTW(wStmt, WW("CREATE TABLE caf\u00e9values (a INT)"));
+
+  CHECK_STMT_RC(wStmt, SQLSetStmtAttr(wStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)3, 0));
+  CHECK_STMT_RC(wStmt, SQLBindParameter(wStmt, 1, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, a, 0, NULL));
+  OK_SIMPLE_STMTW(wStmt, WW("INSERT INTO caf\u00e9values (a) VALUES (?)"));
+
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_CLOSE));
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_RESET_PARAMS));
+  CHECK_STMT_RC(wStmt, SQLSetStmtAttr(wStmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)1, 0));
+
+  OK_SIMPLE_STMTW(wStmt, WW("SELECT COUNT(*), SUM(a) FROM caf\u00e9values"));
+  CHECK_STMT_RC(wStmt, SQLFetch(wStmt));
+  is_num(my_fetch_int(wStmt, 1), 3);
+  is_num(my_fetch_int(wStmt, 2), 60);
+  CHECK_STMT_RC(wStmt, SQLFreeStmt(wStmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMTW(wStmt, WW("DROP TABLE caf\u00e9values"));
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {my_init_table, "my_init_table"},
@@ -1746,6 +1918,10 @@ MA_ODBC_TESTS my_tests[]=
   {timestruct_param, "timestruct_param-seconds"},
   {consequent_direxec, "consequent_direxec"},
   {odbc279, "odbc-279-timestruct"},
+  {odbc450, "odbc-450-putdata_after_ps"},
+  {odbc494_mbcs_binary_param_escaping, "odbc-494-mbcs_binary_param_escaping"},
+  {t_param_after_comment_like, "t_param_after_comment_like"},
+  {t_batch_values_after_multibyte, "t_batch_values_after_multibyte"},
   {NULL, NULL}
 };
 
@@ -1755,5 +1931,5 @@ int main(int argc, char **argv)
   get_options(argc, argv);
   plan(tests);
   mark_all_tests_normal(my_tests);
-  return run_tests(my_tests);
+  return run_tests_ex(my_tests, TRUE);
 }

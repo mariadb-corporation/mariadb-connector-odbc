@@ -530,7 +530,7 @@ char * StripLeadingComments(char *Str, size_t *Length, BOOL OverWrite)
     return Str;
   }
 
-  if (strncmp(Str, "--", 2) == 0)
+  if (*Length > 1 && *Str == '-' && *(Str + 1) == '-' && (*Length == 2 || *(Str + 2) <= ' '))
   {
     Res= strchr(Str + 2, '\n');
   }
@@ -538,7 +538,7 @@ char * StripLeadingComments(char *Str, size_t *Length, BOOL OverWrite)
   {
     Res= strchr(Str + 1, '\n');
   }
-  else if (strncmp(Str, "/*", 2) == 0)
+  else if (*Length > 1 && *Str == '/' && *(Str + 1) == '*')
   {
     Res= strstr(Str + 2, "*/");
     ClosingStrLen= 2;
