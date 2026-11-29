@@ -1,6 +1,6 @@
 /*
   Copyright (c) 2001, 2012, Oracle and/or its affiliates. All rights reserved.
-                2013, 2025 MariaDB Corporation plc
+                2013, 2026 MariaDB Corporation plc
 
   The MySQL Connector/ODBC is licensed under the terms of the GPLv2
   <http://www.gnu.org/licenses/old-licenses/gpl-2.0.html>, like most
@@ -894,6 +894,104 @@ ODBC_TEST(t_odbc316)
   return OK;
 }
 
+/* In strict mode server still sends warning sqlstate and same truncation errno, but returns error */
+
+ODBC_TEST(t_odbc529)
+{
+  SQLHANDLE   hEnv1;
+  SQLHANDLE   Connection1;
+  SQLHANDLE   Stmt1,pStmt;
+  SQLCHAR     conn[512];
+  SQLCHAR     message[SQL_MAX_MESSAGE_LENGTH + 1], *bi_val= "12abc", *e_val= "x";
+  SQLCHAR     sqlstate[SQL_SQLSTATE_SIZE + 1];
+  SQLINTEGER  error;
+  SQLSMALLINT len;
+  SQLLEN      ind= SQL_NTS;
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc529");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc529 (id INT NOT NULL PRIMARY KEY, bi_val BIGINT NULL, e_val ENUM('a','b') NULL)");
+  sprintf((char*)conn, "DRIVER=%s;SERVER=%s;UID=%s;PASSWORD=%s;DATABASE=%s;%s;%s",
+    my_drivername, my_servername, my_uid, my_pwd, my_schema, ma_strport, add_connstr);
+
+  CHECK_ENV_RC(hEnv1, SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &hEnv1));
+  CHECK_ENV_RC(hEnv1, SQLSetEnvAttr(hEnv1, SQL_ATTR_ODBC_VERSION,
+    (SQLPOINTER)SQL_OV_ODBC3, SQL_IS_INTEGER));
+  CHECK_ENV_RC(hEnv1, SQLAllocHandle(SQL_HANDLE_DBC, hEnv1, &Connection1));
+  CHECK_DBC_RC(Connection1, SQLDriverConnect(Connection1, NULL, conn, (SQLSMALLINT)strlen((const char*)conn), NULL, 0,
+    NULL, SQL_DRIVER_NOPROMPT));
+  CHECK_DBC_RC(Connection1, SQLAllocHandle(SQL_HANDLE_STMT, Connection1, &Stmt1));
+  CHECK_DBC_RC(Connection1, SQLAllocHandle(SQL_HANDLE_STMT, Connection1, &pStmt));
+
+  OK_SIMPLE_STMT(Stmt1, "SET @@SESSION.sql_mode='STRICT_ALL_TABLES'");
+
+  EXPECT_STMT(Stmt1, SQLExecDirect(Stmt1, "INSERT INTO t_odbc529 (id, bi_val) VALUES (1, '12abc')", SQL_NTS), SQL_ERROR);
+  CHECK_STMT_RC(Stmt1, SQLGetDiagRec(SQL_HANDLE_STMT, Stmt1, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1366);
+  IS_STR(sqlstate, "22007", 5);
+
+  EXPECT_STMT(Stmt1, SQLExecDirect(Stmt1, "INSERT INTO t_odbc529 (id, e_val) VALUES (1, 'x')", SQL_NTS), SQL_ERROR);
+  CHECK_STMT_RC(Stmt1, SQLGetDiagRec(SQL_HANDLE_STMT, Stmt1, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1366);
+  IS_STR(sqlstate, "22007", 5);
+
+  CHECK_STMT_RC(pStmt, SQLPrepare(pStmt, "INSERT INTO t_odbc529 (id, bi_val) VALUES (1, ?)", SQL_NTS));
+  CHECK_STMT_RC(pStmt, SQLBindParameter(pStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_BIGINT,
+    0, 0, bi_val, 0, &ind));
+  EXPECT_STMT(pStmt, SQLExecute(pStmt), SQL_ERROR);
+  CHECK_STMT_RC(pStmt, SQLGetDiagRec(SQL_HANDLE_STMT, pStmt, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1366);
+  IS_STR(sqlstate, "22007", 5);
+
+  CHECK_STMT_RC(pStmt, SQLPrepare(pStmt, "INSERT INTO t_odbc529 (id, e_val) VALUES (1, ?)", SQL_NTS));
+  CHECK_STMT_RC(pStmt, SQLBindParameter(pStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_BIGINT,
+    0, 0, e_val, 0, &ind));
+  EXPECT_STMT(pStmt, SQLExecute(pStmt), SQL_ERROR);
+  CHECK_STMT_RC(pStmt, SQLGetDiagRec(SQL_HANDLE_STMT, pStmt, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1366);
+  IS_STR(sqlstate, "22007", 5);
+
+  // Verifying that the same queries work in non-strict mode, and return warnings instead of errors
+  OK_SIMPLE_STMT(Stmt1, "SET @@SESSION.sql_mode=''");
+  EXPECT_STMT(Stmt1, SQLExecDirect(Stmt1, "INSERT INTO t_odbc529 (id, bi_val) VALUES (1, '12abc')", SQL_NTS), SQL_SUCCESS);
+  /*CHECK_STMT_RC(Stmt1, SQLGetDiagRec(SQL_HANDLE_STMT, Stmt1, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1265);
+  IS_STR(sqlstate, "01000", 5);*/
+
+  EXPECT_STMT(Stmt1, SQLExecDirect(Stmt1, "INSERT INTO t_odbc529 (id, e_val) VALUES (2, 'x')", SQL_NTS), SQL_SUCCESS);
+  /* Same */
+  /*CHECK_STMT_RC(Stmt1, SQLGetDiagRec(SQL_HANDLE_STMT, Stmt1, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1265);
+  IS_STR(sqlstate, "01000", 5);*/
+
+  CHECK_STMT_RC(pStmt, SQLPrepare(pStmt, "INSERT INTO t_odbc529 (id, bi_val) VALUES (3, ?)", SQL_NTS));
+  CHECK_STMT_RC(pStmt, SQLBindParameter(pStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_BIGINT,
+    0, 0, bi_val, 0, &ind));
+  EXPECT_STMT(pStmt, SQLExecute(pStmt), SQL_SUCCESS);
+  /*CHECK_STMT_RC(pStmt, SQLGetDiagRec(SQL_HANDLE_STMT, pStmt, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1265);
+  IS_STR(sqlstate, "01000", 5);*/
+
+  CHECK_STMT_RC(pStmt, SQLPrepare(pStmt, "INSERT INTO t_odbc529 (id, e_val) VALUES (4, ?)", SQL_NTS));
+  CHECK_STMT_RC(pStmt, SQLBindParameter(pStmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_BIGINT,
+    0, 0, e_val, 0, &ind));
+  EXPECT_STMT(pStmt, SQLExecute(pStmt), SQL_SUCCESS);
+  /*CHECK_STMT_RC(pStmt, SQLGetDiagRec(SQL_HANDLE_STMT, pStmt, 1, sqlstate, &error,
+    message, sizeof(message), &len));
+  is_num(error, 1265);
+  IS_STR(sqlstate, "01000", 5);*/
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc529");
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {t_odbc3_error, "t_odbc3_error"},
@@ -919,6 +1017,7 @@ MA_ODBC_TESTS my_tests[]=
   {t_odbc43, "t_odbc43_datetime_overflow"},
   {t_odbc226, "t_odbc226"},
   {t_odbc316, "t_odbc316_error_on_non_empty_schema"},
+  {t_odbc529, "t_odbc529_strict_truncation"},
   {NULL, NULL}
 };
 

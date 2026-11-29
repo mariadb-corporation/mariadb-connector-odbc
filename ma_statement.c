@@ -198,14 +198,28 @@ SQLRETURN MADB_RealQuery(MADB_Dbc* Dbc, char* StatementText, size_t TextLength, 
     MDBUG_C_PRINT(Dbc, "mysql_real_query(%0x,%s,%llu)", Dbc->mariadb, StatementText, TextLength);
     if (!mysql_real_query(Dbc->mariadb, StatementText, (unsigned long)TextLength))
     {
-      ret = SQL_SUCCESS;
+      ret= SQL_SUCCESS;
+
+      //if (mysql_warning_count(Dbc->mariadb))
+      //{
+      //  // Should do show warnings and set the warning in the error record.
+      //  // but we not gonna change it in GA version.
+      //}
+
       MADB_CLEAR_ERROR(Error);
 
       Dbc->Methods->TrackSession(Dbc);
     }
     else
     {
-      MADB_SetNativeError(Error, SQL_HANDLE_DBC, Dbc->mariadb);
+      if (mysql_errno(Dbc->mariadb) == 1265)
+      {
+        MADB_SetError(Error, MADB_ERR_22007, NULL, 1366);
+      }
+      else
+      {
+        MADB_SetNativeError(Error, SQL_HANDLE_DBC, Dbc->mariadb);
+      }
     }
   }
   else
@@ -1279,8 +1293,15 @@ SQLRETURN MADB_DoExecute(MADB_Stmt *Stmt, BOOL ExecDirect, BOOL ParamsPushed)
   if ((ExecDirect && mariadb_stmt_execute_direct(Stmt->stmt, STMT_STRING(Stmt), STMT_LENGTH(Stmt)))
     || (!ExecDirect && mysql_stmt_execute(Stmt->stmt)))
   {
-    ret= MADB_SetNativeError(&Stmt->Error, SQL_HANDLE_STMT, Stmt->stmt);
-    MDBUG_C_PRINT(Stmt->Connection, "mysql_stmt_execute:ERROR%s", "");
+    if (mysql_errno(Stmt->Connection->mariadb) == 1265)
+    {
+      ret= MADB_SetError(&Stmt->Error, MADB_ERR_22007, NULL, 1366);
+    }
+    else
+    {
+      ret= MADB_SetNativeError(&Stmt->Error, SQL_HANDLE_STMT, Stmt->stmt);
+    }
+    MDBUG_C_PRINT(Stmt->Connection, "mysql_stmt_execute:ERROR%s", Stmt->Error.SqlErrorMsg);
   }
   else
   {
