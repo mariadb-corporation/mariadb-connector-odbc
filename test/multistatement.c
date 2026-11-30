@@ -1005,6 +1005,64 @@ ODBC_TEST(t_odbc447)
   return OK;
 }
 
+/* ODBC-530 Error on storing of the result in the binary protocol (here the subquery returns more than 1 row for one of the
+   rows) must not make the following use of the connection fail - neither the re-execution of the failed statement, nor
+   preparing and executing other statements, nor freeing of the failed statement. The statements cache is turned off, the
+   failed statement is kept open, and the other statements are used in the same connection, as the application would do.
+   The test is based on the mode_nocache of the reproducer provided in the issue */
+ODBC_TEST(t_odbc530)
+{
+  SQLHANDLE hdbc= NULL, hstmt, keep;
+  SQLCHAR  *failingQuery= "SELECT(SELECT 1 UNION SELECT 2)";
+  /* Without the multistatements option, i.e. same as the application would connect */
+  unsigned long options= 2/*FOUND_ROWS*/;
+  int       i, ps_count_before, ps_count_after;
+
+  CHECK_ENV_RC(Env, SQLAllocConnect(Env, &hdbc));
+  hstmt= DoConnect(hdbc, FALSE, NULL, NULL, NULL, 0, NULL, &options, NULL, "PSCACHESIZE=0");
+  FAIL_IF(hstmt == NULL, "Could not connect or allocate stmt handle");
+
+  CHECK_STMT_RC(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
+
+  GET_SERVER_STATUS(ps_count_before, GLOBAL, "Prepared_stmt_count");
+
+  /* The failing statement is prepared on the handle that stays open */
+  CHECK_DBC_RC(hdbc, SQLAllocHandle(SQL_HANDLE_STMT, hdbc, &keep));
+  CHECK_STMT_RC(keep, SQLPrepare(keep, failingQuery, SQL_NTS));
+  EXPECT_STMT(keep, SQLExecute(keep), SQL_ERROR);
+  is_num(get_native_errcode(keep), 1242/*ER_SUBQUERY_NO_1_ROW*/);
+  //CHECK_STMT_RC(keep, SQLFreeStmt(keep, SQL_CLOSE));
+
+  for (i= 0; i < 3; ++i)
+  {
+    /* And the query that works */
+    CHECK_DBC_RC(hdbc, SQLAllocHandle(SQL_HANDLE_STMT, hdbc, &hstmt));
+    CHECK_STMT_RC(hstmt, SQLPrepare(hstmt, "SELECT 1", SQL_NTS));
+    CHECK_STMT_RC(hstmt, SQLExecute(hstmt));
+    CHECK_STMT_RC(hstmt, SQLFetch(hstmt));
+    is_num(my_fetch_int(hstmt, 1), 1);
+    CHECK_STMT_RC(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
+  }
+
+  /* The kept statement has to be freed, and the connection has to be usable */
+  CHECK_STMT_RC(keep, SQLFreeHandle(SQL_HANDLE_STMT, keep));
+  CHECK_DBC_RC(hdbc, SQLAllocHandle(SQL_HANDLE_STMT, hdbc, &hstmt));
+  OK_SIMPLE_STMT(hstmt, "SELECT 1");
+  CHECK_STMT_RC(hstmt, SQLFetch(hstmt));
+  is_num(my_fetch_int(hstmt, 1), 1);
+  CHECK_STMT_RC(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
+
+  /* All the server side statements have to be deallocated */
+  GET_SERVER_STATUS(ps_count_after, GLOBAL, "Prepared_stmt_count");
+  is_num(ps_count_after, ps_count_before);
+
+  CHECK_DBC_RC(hdbc, SQLDisconnect(hdbc));
+  CHECK_DBC_RC(hdbc, SQLFreeConnect(hdbc));
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {test_multi_statements, "test_multi_statements"},
@@ -1028,6 +1086,7 @@ MA_ODBC_TESTS my_tests[]=
   {otherstmts_result, "t_odbc433_otherstmts_results"},
   {multirs_skip, "test_multirs_skip"},
   {t_odbc447, "t_odbc447_moreResultsAfterPrepare"},
+  {t_odbc530, "t_odbc530_storeError"},
   {NULL, NULL}
 };
 
