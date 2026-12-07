@@ -63,6 +63,7 @@ SET(MARIADB_CPPMINI_FILES
                           cppmini/class/ResultSetMetaData.cpp
                           cppmini/class/Parameter.cpp
                           cppmini/class/Protocol.cpp
+			  cppmini/class/StoredResults.cpp
                           cppmini/interface/PreparedStatement.cpp
                           cppmini/interface/Row.cpp
                           cppmini/interface/ResultSet.cpp
@@ -94,6 +95,7 @@ SET(MARIADB_CPPMINI_HEADERS
                           cppmini/class/Parameter.h
                           cppmini/class/pimpls.h
                           cppmini/class/Protocol.h
+			  cppmini/class/StoredResults.h
                           cppmini/class/lru/lrucache.h
                           cppmini/class/lru/pscache.h
                           cppmini/interface/PreparedStatement.h
@@ -245,6 +247,13 @@ ELSE()
   ELSEIF(NOT CMAKE_SYSTEM_NAME MATCHES AIX)
     SET_TARGET_PROPERTIES(${LIBRARY_NAME} PROPERTIES LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/driver/maodbc.def")
   ENDIF()
+ENDIF()
+
+# Enabling LTO
+INCLUDE(CheckIPOSupported)
+CHECK_IPO_SUPPORTED(RESULT ipo_ok OUTPUT ipo_msg LANGUAGES C CXX)
+IF(ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+  SET_PROPERTY(TARGET ${LIBRARY_NAME} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 ENDIF()
 
 SET_TARGET_PROPERTIES(${LIBRARY_NAME} PROPERTIES
