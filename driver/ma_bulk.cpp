@@ -272,11 +272,12 @@ void MADB_SetIndicatorValue(MADB_Stmt *Stmt, MYSQL_BIND *MaBind, unsigned int ro
 /* {{{  */
 bool MADB_Stmt::setParamRowCallback(ParamCodec* callback)
 {
-  if (paramCodec.capacity() < stmt->getParamCount()) {
-    paramCodec.reserve(stmt->getParamCount());
-  }
   paramRowCallback.reset(callback);
-  return stmt->setParamCallback(paramRowCallback.get());
+  auto res= stmt->setParamCallback(paramRowCallback.get());
+  if (!res && paramCodec.size() < stmt->getParamCount()) {
+    paramCodec.resize(stmt->getParamCount());
+  }
+  return res;
 }
 /* }}} */
 
@@ -364,8 +365,6 @@ void MADB_Stmt::setupBulkCallbacks(uint32_t parNr, MADB_DescRecord* CRec, MADB_D
     MaBind->u.indicator= &paramIndicatorNull;
   }
 
-  auto parIt= paramCodec.begin() + parNr;
-  paramCodec.insert(parIt, Unique::ParamCodec(nullptr));
   std::size_t dataArrStep= getArrayStep(Apd->Header, CRec->OctetLength);
 
   if (MADB_AppBufferCanBeUsed(CRec->ConciseType, SqlRec->ConciseType)) {

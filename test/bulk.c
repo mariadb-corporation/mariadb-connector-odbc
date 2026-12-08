@@ -970,6 +970,105 @@ ODBC_TEST(t_odbc513)
 }
 
 
+/* ODBC-531 Resetting and rebinding of the parameters between 2 subsequent param array executions of the same
+   (server side prepared) statement. The driver kept the parameter callbacks(codecs) of the 1st execution, and these
+   were still pointing to the buffers bound on the 1st execution, which had been freed by the application. The
+   buffers freed after the 1st execution are replaced by the 'poison' allocations of the same size, so they most
+   probably take the same addresses. The test is based on the reproducer from the issue */
+
+#define T531_STRIDE 32
+ODBC_TEST(t_odbc531)
+{
+  SQLCHAR     query[]= "INSERT INTO t_odbc531 (id, name) VALUES (?, ?)";
+  SQLBIGINT   *ids, *poisonIds= NULL;
+  SQLLEN      *idInd, *nameInd, *poisonIdInd= NULL, *poisonNameInd= NULL;
+  char        *names, *poisonNames= NULL, name[T531_STRIDE];
+  const char  *roundNames[2][3]= { {"r1-0", "r1-1", "r1-2"}, {"r2-0", "r2-1", ""} };
+  int         round, row;
+  size_t      batch[]= {3, 2};
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc531");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc531(id BIGINT NOT NULL PRIMARY KEY, name VARCHAR(64) NOT NULL)");
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, query, SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAM_BIND_TYPE, (SQLPOINTER)SQL_PARAM_BIND_BY_COLUMN, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)batch[0], 0));
+
+  for (round= 0; round < 2; ++round)
+  {
+    /* The 2nd round uses the smaller array, so the stale data would not be just the same as the right one */
+    ids=     (SQLBIGINT*)malloc(batch[round] * sizeof(SQLBIGINT));
+    idInd=   (SQLLEN*)malloc(batch[round] * sizeof(SQLLEN));
+    names=   (char*)malloc(batch[round] * T531_STRIDE);
+    nameInd= (SQLLEN*)malloc(batch[round] * sizeof(SQLLEN));
+    FAIL_IF(ids == NULL || idInd == NULL || names == NULL || nameInd == NULL, "Could not allocate memory");
+
+    for (row= 0; row < batch[round]; ++row)
+    {
+      ids[row]= (SQLBIGINT)(round + 1)*1000 + row + 1;
+      idInd[row]= sizeof(SQLBIGINT);
+      memset(names + (size_t)row * T531_STRIDE, 0, T531_STRIDE);
+      memcpy(names + (size_t)row * T531_STRIDE, roundNames[round][row], strlen(roundNames[round][row]));
+      nameInd[row]= (SQLLEN)strlen(roundNames[round][row]);
+    }
+
+    CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)(SQLLEN)batch[round], 0));
+    CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_BIGINT, 0, 0, ids,
+      sizeof(SQLBIGINT), idInd));
+    CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, T531_STRIDE - 1, 0, names,
+      T531_STRIDE, nameInd));
+    CHECK_STMT_RC(Stmt, SQLExecute(Stmt));
+
+    /* Reset the parameters, free the buffers and make the same size allocations filled with the garbage */
+    CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_RESET_PARAMS));
+    free(ids);
+    free(idInd);
+    free(names);
+    free(nameInd);
+
+    if (round == 0)
+    {
+      /* The poison stays allocated during the 2nd round, thus the 2nd round buffers get other addresses, and
+         the addresses of the 1st round buffers are occupied by the garbage */
+      poisonNames=   (char*)malloc(batch[0] * T531_STRIDE);
+      poisonNameInd= (SQLLEN*)malloc(batch[0] * sizeof(SQLLEN));
+      poisonIds=     (SQLBIGINT*)malloc(batch[0] * sizeof(SQLBIGINT));
+      poisonIdInd=   (SQLLEN*)malloc(batch[0] * sizeof(SQLLEN));
+      FAIL_IF(poisonNames == NULL || poisonNameInd == NULL || poisonIds == NULL || poisonIdInd == NULL,
+        "Could not allocate memory");
+      memset(poisonNames, 0x41, batch[0] * T531_STRIDE);
+      memset(poisonNameInd, 0x41, batch[0] * sizeof(SQLLEN));
+      memset(poisonIds, 0x41, batch[0] * sizeof(SQLBIGINT));
+      memset(poisonIdInd, 0x41, batch[0] * sizeof(SQLLEN));
+    }
+  }
+  free(poisonNames);
+  free(poisonNameInd);
+  free(poisonIds);
+  free(poisonIdInd);
+
+  OK_SIMPLE_STMT(Stmt, "SELECT COUNT(*) FROM t_odbc531");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), batch[0] + batch[1]);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  /* The values of the 2nd round have to be inserted, not the garbage or the values of the 1st round */
+  OK_SIMPLE_STMT(Stmt, "SELECT name FROM t_odbc531 WHERE id=2001");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  IS_STR(my_fetch_str(Stmt, name, 1), roundNames[1][0], strlen(roundNames[1][0]) + 1);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  OK_SIMPLE_STMT(Stmt, "SELECT name FROM t_odbc531 WHERE id=2002");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  IS_STR(my_fetch_str(Stmt, name, 1), roundNames[1][1], strlen(roundNames[1][1]) + 1);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc531");
+
+  return OK;
+}
+
+
 MA_ODBC_TESTS my_tests[]=
 {
   {t_bulk_insert_nts, "t_bulk_insert_nts"},
@@ -986,6 +1085,7 @@ MA_ODBC_TESTS my_tests[]=
   {t_odbc506, "odbc506_array_offset_reset"},
   {t_odbc512, "odbc512_reuse_after_error"},
   {t_odbc513, "odbc513_bulk_date_param_callback"},
+  {t_odbc531, "odbc531_rebind_params_between_execs"},
   {NULL, NULL}
 };
 
