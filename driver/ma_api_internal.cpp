@@ -1026,6 +1026,7 @@ SQLRETURN MA_SQLExecDirect(SQLHSTMT StatementHandle,
   else
   {
     MADB_STMT_CLOSE_IF_CANCELED(Stmt);
+    MADB_KillableScope KillableScope(Stmt);
     try
     {
       ret= Stmt->Methods->ExecDirect(Stmt, (char*)StatementText, TextLength);
@@ -1057,6 +1058,7 @@ SQLRETURN MA_SQLExecDirectW(SQLHSTMT StatementHandle,
   MADB_Stmt* Stmt= (MADB_Stmt*)StatementHandle;
 
   MADB_STMT_CLOSE_IF_CANCELED(Stmt);
+  MADB_KillableScope KillableScope(Stmt);
   MDBUG_C_ENTER(Stmt->Connection, "SQLExecDirectW");
   MDBUG_C_DUMP(Stmt->Connection, Stmt, 0x);
 
@@ -1968,6 +1970,7 @@ SQLRETURN MA_SQLPrepare(SQLHSTMT StatementHandle,
 {
   MADB_Stmt* Stmt= (MADB_Stmt*)StatementHandle;
 
+  MADB_KillableScope KillableScope(Stmt);
   MDBUG_C_ENTER(Stmt->Connection, "SQLPrepare");
 
   MDBUG_C_DUMP(Stmt->Connection, Stmt, 0x);
@@ -2000,6 +2003,7 @@ SQLRETURN MA_SQLPrepareW(SQLHSTMT StatementHandle,
   SQLRETURN ret;
   BOOL ConversionError;
 
+  MADB_KillableScope KillableScope(Stmt);
   MDBUG_C_ENTER(Stmt->Connection, "SQLPrepareW");
 
   try // Currently string transcoding cannot throw, but in future it most cetainly will

@@ -300,9 +300,9 @@ struct MADB_Stmt
   MADB_StmtOptions          Options;
   MADB_Error                Error;
   std::mutex                CancelDropSwitch; /* mutex for SQLCancel/SQLFreeStmt(SQL_DROP) */
-  std::atomic<uint8_t>      CancelState;      /* What SQLCancel has to do, one of MADB_CANCEL_* */
   MADB_Cursor               Cursor;
   MADB_List                 ListItem;
+  std::atomic<uint8_t>      CancelState;      /* What SQLCancel has to do, one of MADB_CANCEL_* */
   long long                 AffectedRows= 0;
   MADB_Dbc                  *Connection;
   struct st_ma_stmt_methods *Methods;
@@ -344,6 +344,7 @@ struct MADB_Stmt
   uint32_t                  MultiStmtNr= 0;
   uint32_t                  MultiStmtMaxParam= 0;
   int32_t                   PutParam= -2;
+  uint32_t                  KillableDepth= 0; /* Nesting level of MADB_KillableScope. Used only by the thread owning the statement */
   enum MADB_StmtState       State= MADB_SS_INITED;
   enum MADB_DaeType         DataExecutionType= MADB_DAE_NORMAL;
   SQLSMALLINT               ParamCount= 0;
