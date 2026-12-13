@@ -854,13 +854,17 @@ ODBC_TEST(t_bug56804)
     /* Starting from 10.2.7 connector will use bulk operations, which is one indivisable operation,
     and either success or fail all together. */
     EXPECT_STMT(Stmt, SQLExecute(Stmt), SQL_ERROR);
-    memset(ExpectedStatus, 0x00ff & SQL_PARAM_DIAG_UNAVAILABLE, sizeof(ExpectedStatus));
+    for (i = 0; i < PARAMSET_SIZE; ++i)
+    {
+      ExpectedStatus[i]= 0x00ff & SQL_PARAM_DIAG_UNAVAILABLE;
+    }
   }
   else
   {
     /* With MySQL driver executes queries one by one, thus errors on some paramsets result on
        SQL_SUCCESS_WITH_INFO */
     EXPECT_STMT(Stmt, SQLExecute(Stmt), SQL_SUCCESS_WITH_INFO);
+    // With SQL_PARAM_SUCCESS==0 memset is ok to use.
     memset(ExpectedStatus, 0x00ff & SQL_PARAM_SUCCESS, sizeof(ExpectedStatus));
     /* all errors but last have SQL_PARAM_DIAG_UNAVAILABLE */
     ExpectedStatus[1]= ExpectedStatus[6]= SQL_PARAM_DIAG_UNAVAILABLE;
@@ -904,6 +908,90 @@ ODBC_TEST(t_bug56804)
 
   CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
   OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS bug56804");
+
+  return OK;
+#undef PARAMSET_SIZE
+}
+
+
+/*
+  Row-wise parameter binding, with the error in the middle paramset(duplicate key). Row-wise binding
+  is executed paramset by paramset, thus the paramsets after the failed one have to be executed and
+  have their statuses set. Based on test 4 of the doc team's bulk_test.c
+*/
+ODBC_TEST(odbc532_paramarray_by_row_with_error)
+{
+#define PARAMSET_SIZE 4
+  typedef struct
+  {
+    SQLINTEGER id;
+    SQLLEN     id_ind;
+    SQLCHAR    name[20];
+    SQLLEN     name_ind;
+  } ROW_DATA;
+
+  ROW_DATA     rows[PARAMSET_SIZE]= {{1, 0, "one", SQL_NTS},
+                                     {1, 0, "double one", SQL_NTS},
+                                     {3, 0, "three", SQL_NTS},
+                                     {3, 0, "double three"}};
+  SQLUSMALLINT status[PARAMSET_SIZE]= {9999, 9999, 9999, 9999};
+  SQLULEN      processed= 0;
+  SQLCHAR      sqlstate[6]= {0}, message[255]= {0};
+  SQLINTEGER   native_err= 0;
+  SQLSMALLINT  msglen= 0;
+  int          i;
+
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc532");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc532 (id INT PRIMARY KEY, name VARCHAR(20))");
+
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAM_BIND_TYPE, (SQLPOINTER)sizeof(ROW_DATA), 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)PARAMSET_SIZE, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAM_STATUS_PTR, status, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMS_PROCESSED_PTR, &processed, 0));
+
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, (SQLCHAR*)"INSERT INTO t_odbc532 (id, name) VALUES (?, ?)", SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0,
+                                       &rows[0].id, 0, &rows[0].id_ind));
+  CHECK_STMT_RC(Stmt, SQLBindParameter(Stmt, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 19, 0,
+                                       rows[0].name, sizeof(rows[0].name), &rows[0].name_ind));
+
+  /* One of paramsets has failed, others succeeded */
+  EXPECT_STMT(Stmt, SQLExecute(Stmt), SQL_SUCCESS_WITH_INFO);
+
+  is_num(processed, PARAMSET_SIZE);
+  is_num(status[0], SQL_PARAM_SUCCESS);
+  is_num(status[1], SQL_PARAM_DIAG_UNAVAILABLE);
+  is_num(status[2], SQL_PARAM_SUCCESS);
+  is_num(status[3], SQL_PARAM_ERROR);
+
+  /* The diagnostics for the failed paramset */
+  i= 0;
+  while (SQL_SUCCEEDED(SQLGetDiagRec(SQL_HANDLE_STMT, Stmt, ++i, sqlstate, &native_err,
+                                     message, sizeof(message), &msglen)))
+  {
+    diag("%d) [%s] %s %d", i, sqlstate, message, native_err);
+  }
+  is_num(i, 2);
+  // The driver currently does not preserve the error if it's not in the last row. This ticket is not gonna change it
+  FAIL_IF(strstr((char*)message, "Duplicate entry '3'") == NULL, "Diagnostics should be about duplicate entry");
+
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_RESET_PARAMS));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAM_BIND_TYPE, SQL_PARAM_BIND_BY_COLUMN, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMSET_SIZE, (SQLPOINTER)1, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAM_STATUS_PTR, NULL, 0));
+  CHECK_STMT_RC(Stmt, SQLSetStmtAttr(Stmt, SQL_ATTR_PARAMS_PROCESSED_PTR, NULL, 0));
+
+  /* The rows 1 and 3 have to be inserted */
+  OK_SIMPLE_STMT(Stmt, "SELECT id FROM t_odbc532 ORDER BY id");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 1);
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  is_num(my_fetch_int(Stmt, 1), 3);
+  EXPECT_STMT(Stmt, SQLFetch(Stmt), SQL_NO_DATA);
+
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc532");
 
   return OK;
 #undef PARAMSET_SIZE
@@ -1902,6 +1990,7 @@ MA_ODBC_TESTS my_tests[]=
   {paramarray_select, "paramarray_select"},
   {t_bug49029, "t_bug49029"},
   {t_bug56804, "t_bug56804"},
+  {odbc532_paramarray_by_row_with_error, "odbc532_paramarray_by_row_with_error"},
   {t_bug59772, "t_bug59772"},
   {t_odbcoutparams, "t_odbcoutparams-with_odbc-479"},
   {t_bug14501952, "t_bug14501952"},

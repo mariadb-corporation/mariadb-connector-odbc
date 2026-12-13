@@ -1397,16 +1397,16 @@ void MADB_SetStatusArray(MADB_Stmt *Stmt, SQLUSMALLINT Status)
 {
   if (Stmt->Ipd->Header.ArrayStatusPtr != NULL)
   {
-    memset(Stmt->Ipd->Header.ArrayStatusPtr, 0x00ff & Status, Stmt->Apd->Header.ArraySize*sizeof(SQLUSMALLINT));
-    if (Stmt->Apd->Header.ArrayStatusPtr != NULL)
+    unsigned int i;
+    for (i= 0; i < Stmt->Apd->Header.ArraySize; ++i)
     {
-      unsigned int i;
-      for (i= 0; i < Stmt->Apd->Header.ArraySize; ++i)
+      if (Stmt->Apd->Header.ArrayStatusPtr != NULL && Stmt->Apd->Header.ArrayStatusPtr[i] == SQL_PARAM_IGNORE)
       {
-        if (Stmt->Apd->Header.ArrayStatusPtr[i] == SQL_PARAM_IGNORE)
-        {
-          Stmt->Ipd->Header.ArrayStatusPtr[i]= SQL_PARAM_UNUSED;
-        }
+        Stmt->Ipd->Header.ArrayStatusPtr[i]= SQL_PARAM_UNUSED;
+      }
+      else
+      {
+        Stmt->Ipd->Header.ArrayStatusPtr[i]= Status;
       }
     }
   }
