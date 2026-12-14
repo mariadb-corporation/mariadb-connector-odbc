@@ -1167,16 +1167,16 @@ void MADB_SetStatusArray(MADB_Stmt *Stmt, SQLUSMALLINT Status)
 {
   if (Stmt->Ipd->Header.ArrayStatusPtr != nullptr)
   {
-    memset(Stmt->Ipd->Header.ArrayStatusPtr, 0x00ff & Status, Stmt->Apd->Header.ArraySize*sizeof(SQLUSMALLINT));
-    if (Stmt->Apd->Header.ArrayStatusPtr != nullptr)
+    unsigned int i;
+    for (i= 0; i < Stmt->Apd->Header.ArraySize; ++i)
     {
-      unsigned int i;
-      for (i= 0; i < Stmt->Apd->Header.ArraySize; ++i)
+      if (Stmt->Apd->Header.ArrayStatusPtr != nullptr && Stmt->Apd->Header.ArrayStatusPtr[i] == SQL_PARAM_IGNORE)
       {
-        if (Stmt->Apd->Header.ArrayStatusPtr[i] == SQL_PARAM_IGNORE)
-        {
-          Stmt->Ipd->Header.ArrayStatusPtr[i]= SQL_PARAM_UNUSED;
-        }
+        Stmt->Ipd->Header.ArrayStatusPtr[i]= SQL_PARAM_UNUSED;
+      }
+      else
+      {
+        Stmt->Ipd->Header.ArrayStatusPtr[i]= Status;
       }
     }
   }
@@ -1454,6 +1454,10 @@ SQLRETURN MADB_StmtExecute(MADB_Stmt *Stmt, bool ExecDirect)
         {
           goto end;
         }
+        /* We have to clear error here if it's not the last paramset. Otherwise it will decide there
+         * was an error during parameter conversion in MADB_C2SQL
+         */
+        MADB_CLEAR_ERROR(&Stmt->Error);
       }
       else
       {

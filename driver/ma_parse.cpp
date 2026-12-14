@@ -497,7 +497,7 @@ const char * StripLeadingComments(const char *Str, std::size_t *Length, bool Ove
     return Str;
   }
 
-  if (strncmp(Str, "--", 2) == 0)
+  if (*Length > 1 && *Str == '-' && *(Str + 1) == '-' && (*Length == 2 || *(Str + 2) <= ' '))
   {
     Res= strchr(Str + 2, '\n');
   }
@@ -505,7 +505,7 @@ const char * StripLeadingComments(const char *Str, std::size_t *Length, bool Ove
   {
     Res= strchr(Str + 1, '\n');
   }
-  else if (strncmp(Str, "/*", 2) == 0)
+  else if (*Length > 1 && *Str == '/' && *(Str + 1) == '*')
   {
     Res= strstr(Str + 2, "*/");
     ClosingStrLen= 2;

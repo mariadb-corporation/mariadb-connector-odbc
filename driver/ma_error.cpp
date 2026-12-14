@@ -192,6 +192,12 @@ SQLRETURN MADB_SetNativeError(MADB_Error *Error, SQLSMALLINT HandleType, void *P
     break;
   }
   }
+  /* In the strict mode the server still sends the warning sqlstate(01000) and the truncation errno(1265) for the failed
+     statement. Reporting it as success with info would be wrong, thus it is replaced with the error(ODBC-529) */
+  if (NativeError == 1265)
+  {
+    return MADB_SetError(Error, MADB_ERR_22007, nullptr, 1366);
+  }
   /* work-around of probalby a bug in mariadb_stmt_execute_direct, that returns 1160 in case of lost connection */
   if ((NativeError == 2013 || NativeError == 2006 || NativeError == 1160 || NativeError == 5014) && (strcmp(Sqlstate, "HY000") == 0 || strcmp(Sqlstate, "00000") == 0))
   {
@@ -454,6 +460,11 @@ SQLRETURN MADB_FromException(MADB_Error &Err, SQLException& e)
   const char* SqlState= e.getSQLStateCStr();
   int NativeError= e.getErrorCode();
 
+  /* See the comment in MADB_SetNativeError (ODBC-529) */
+  if (NativeError == 1265)
+  {
+    return MADB_SetError(&Err, MADB_ERR_22007, nullptr, 1366);
+  }
   /* work-around of probalby a bug in mariadb_stmt_execute_direct, that returns 1160 in case of lost connection */
   if ((NativeError == 2013 || NativeError == 2006 || NativeError == 1160 || NativeError == 5014) && (strcmp(SqlState, "HY000") == 0 || strcmp(SqlState, "00000") == 0))
   {
