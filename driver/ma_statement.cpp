@@ -74,12 +74,11 @@ void RemoveStmtRefFromDesc(MADB_Desc *desc, MADB_Stmt *Stmt, BOOL all)
 /* {{{ MADB_KillableScope */
 MADB_KillableScope::MADB_KillableScope(MADB_Stmt* aStmt) : Stmt(aStmt)
 {
-  /* Scopes can be nested(i.e. SQLSetPos refreshes dynamic cursor by executing the query), and the state has to be changed
-     only by the outermost one. The depth is touched only by the thread that owns the statement, SQLCancel does not use it */
-  if (Stmt->KillableDepth++ > 0)
-  {
-    return;
-  }
+  /* Scopes can be nested(i.e. SQLSetPos refreshes dynamic cursor by executing the query, SQLExecDirect prepares and then
+     executes), and only the outermost one resets the state in its destructor. The depth is touched only by the thread that
+     owns the statement, SQLCancel does not use it. But every scope has to arm the state: the statement reset, that
+     the prepare does inside of the outer scope, sets it to NONE, and the execution would not be killable otherwise */
+  ++Stmt->KillableDepth;
   uint8_t state= Stmt->CancelState.load();
   /* If it is killed already, then SQLCancel has been called before this scope, and the state is not changed */
   while (state != MADB_CANCEL_KILLED && !Stmt->CancelState.compare_exchange_weak(state, MADB_CANCEL_KILLABLE));
