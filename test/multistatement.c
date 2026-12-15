@@ -1063,6 +1063,94 @@ ODBC_TEST(t_odbc530)
 }
 
 
+/* ODBC-521 Driver keeps the internal buffer of the column, if the value had to be converted(string to date here).
+   The buffer has to be released, when the number of columns changes: by other query on the same handle, by
+   re-preparing, by SQLMoreResults, including the result without columns. Checks only the data - leaks are caught
+   by sanitizers/leak checkers */
+#define ODBC521_DATE(_Col, _Year) do {  SQL_DATE_STRUCT dt; SQLLEN dtLen= 0;  CHECK_STMT_RC(Stmt, SQLGetData(Stmt, _Col, SQL_C_TYPE_DATE, &dt, sizeof(dt), &dtLen));  is_num(dt.year, _Year);} while(0)
+
+ODBC_TEST(t_odbc521_colcount)
+{
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE IF EXISTS t_odbc521c");
+  OK_SIMPLE_STMT(Stmt, "CREATE TABLE t_odbc521c (a VARCHAR(20), b VARCHAR(20), c VARCHAR(20), d VARCHAR(20))");
+  OK_SIMPLE_STMT(Stmt, "INSERT INTO t_odbc521c VALUES ('2021-01-02', '2022-01-02', '2023-01-02', '2024-01-02')");
+
+  /* 1. Other query on the same handle: 4 columns -> 1 -> 4 -> 2 */
+  OK_SIMPLE_STMT(Stmt, "SELECT a, b, c, d FROM t_odbc521c");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(1, 2021);
+  ODBC521_DATE(4, 2024);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT a FROM t_odbc521c");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(1, 2021);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT a, b, c, d FROM t_odbc521c");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(4, 2024);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "SELECT c, d FROM t_odbc521c");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(2, 2024);
+  ODBC521_DATE(1, 2023);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  /* 2. The same handle is prepared again with other number of columns */
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, (SQLCHAR*)"SELECT a, b, c, d FROM t_odbc521c", SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLExecute(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(4, 2024);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, (SQLCHAR*)"SELECT b FROM t_odbc521c", SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLExecute(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(1, 2022);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  CHECK_STMT_RC(Stmt, SQLPrepare(Stmt, (SQLCHAR*)"SELECT a, b, c, d FROM t_odbc521c", SQL_NTS));
+  CHECK_STMT_RC(Stmt, SQLExecute(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(4, 2024);
+  ODBC521_DATE(3, 2023);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  /* 3. SQLMoreResults: 4 columns -> 1 -> no columns(update count) -> 3 */
+  OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE IF EXISTS p_odbc521c");
+  OK_SIMPLE_STMT(Stmt, "CREATE PROCEDURE p_odbc521c() "
+                       "BEGIN "
+                       "  SELECT a, b, c, d FROM t_odbc521c;"
+                       "  SELECT d FROM t_odbc521c;"
+                       "  UPDATE t_odbc521c SET a=a;"
+                       "  SELECT b, c, d FROM t_odbc521c;"
+                       "END");
+  OK_SIMPLE_STMT(Stmt, "CALL p_odbc521c()");
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(4, 2024);
+  ODBC521_DATE(1, 2021);
+
+  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(1, 2024);
+
+  /* Update count - no columns */
+  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+
+  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+  CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
+  ODBC521_DATE(3, 2024);
+  ODBC521_DATE(2, 2023);
+  CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
+
+  OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE p_odbc521c");
+  OK_SIMPLE_STMT(Stmt, "DROP TABLE t_odbc521c");
+
+  return OK;
+}
+
 MA_ODBC_TESTS my_tests[]=
 {
   {test_multi_statements, "test_multi_statements"},
@@ -1087,6 +1175,7 @@ MA_ODBC_TESTS my_tests[]=
   {multirs_skip, "test_multirs_skip"},
   {t_odbc447, "t_odbc447_moreResultsAfterPrepare"},
   {t_odbc530, "t_odbc530_storeError"},
+  {t_odbc521_colcount, "t_odbc521_colcount"},
   {NULL, NULL}
 };
 

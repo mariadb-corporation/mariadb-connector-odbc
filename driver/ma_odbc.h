@@ -302,7 +302,9 @@ struct MADB_Stmt
   std::mutex                CancelDropSwitch; /* mutex for SQLCancel/SQLFreeStmt(SQL_DROP) */
   MADB_Cursor               Cursor;
   MADB_List                 ListItem;
-  std::atomic<uint8_t>      CancelState;      /* What SQLCancel has to do, one of MADB_CANCEL_* */
+  /* Own the names(negative length), null if not determined yet */
+  mariadb::bytes_view       TableName;
+  mariadb::bytes_view       CatalogName;
   long long                 AffectedRows= 0;
   MADB_Dbc                  *Connection;
   struct st_ma_stmt_methods *Methods;
@@ -318,10 +320,6 @@ struct MADB_Stmt
   MYSQL_BIND                *params= nullptr;
   unsigned long             *CharOffset= nullptr;
   unsigned long             *Lengths= nullptr;
-  int32_t                   GetDataColumn= -1;
-  /* Own the names(negative length), null if not determined yet */
-  mariadb::bytes_view       TableName;
-  mariadb::bytes_view       CatalogName;
   MADB_ShortTypeInfo       *ColsTypeFixArr= nullptr;
   /* Application Descriptors */
   MADB_Desc *Apd= nullptr;
@@ -346,11 +344,13 @@ struct MADB_Stmt
   uint32_t                  MultiStmtMaxParam= 0;
   int32_t                   PutParam= -2;
   uint32_t                  KillableDepth= 0; /* Nesting level of MADB_KillableScope. Used only by the thread owning the statement */
+  int32_t                   GetDataColumn= -1;
   enum MADB_StmtState       State= MADB_SS_INITED;
   enum MADB_DaeType         DataExecutionType= MADB_DAE_NORMAL;
   SQLSMALLINT               ParamCount= 0;
 
   MADB_BulkOperationInfo    Bulk;
+  std::atomic<uint8_t>      CancelState;      /* What SQLCancel has to do, one of MADB_CANCEL_* */
   bool                      PositionedCommand= false;
   bool                      RebindParams= false;
   bool                      bind_done= false;
