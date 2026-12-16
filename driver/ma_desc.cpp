@@ -1032,9 +1032,12 @@ SQLRETURN MADB_DescCopyDesc(SQLHDESC Src, SQLHDESC Dest)
   DestDesc->DescType= SrcDesc->DescType;
   memcpy(&DestDesc->Error, &SrcDesc->Error, sizeof(MADB_Error));
 
-  /* Since we never allocate pointers we can just copy content */
-  memcpy(DestDesc->Records.buffer, SrcDesc->Records.buffer,
-         SrcDesc->Records.size_of_element * SrcDesc->Records.max_element);
+  /* Since we never allocate pointers we can just copy content. The source may have no records allocated yet */
+  if (SrcDesc->Records.buffer != nullptr)
+  {
+    memcpy(DestDesc->Records.buffer, SrcDesc->Records.buffer,
+           SrcDesc->Records.size_of_element * SrcDesc->Records.max_element);
+  }
   DestDesc->Records.elements= SrcDesc->Records.elements;
 
   /* internal buffer needs to be clearead or we will get it freed twice with all nice subsequences */
