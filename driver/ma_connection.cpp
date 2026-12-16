@@ -17,9 +17,8 @@
    51 Franklin St., Fifth Floor, Boston, MA 02110, USA
 *************************************************************************************/
 
-#include <sstream>
+//#include <sstream>
 #include "ma_odbc.h"
-#include "interface/ResultSet.h"
 #include "ServerPrepareResult.h"
 #include <limits.h>
 #include "Protocol.h"

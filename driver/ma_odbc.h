@@ -28,6 +28,7 @@
 #include "ma_legacy_helpers.h"
 #include "lru/pscache.h"
 #include "class/SQLString.h"
+#include "class/ChunkArena.h"
 #include "template/CArray.h"
 #include "class/pimpls.h"
 #include "class/Results.h"
@@ -143,7 +144,6 @@ typedef struct {
   const char* LiteralSuffix;
   const char* LocalTypeName;
   const char* TypeName;
-  char* NamesBuffer;
   char* InternalBuffer;  /* used for internal conversion */
   char* DefaultValue;
   char* DaeData;
@@ -193,6 +193,9 @@ typedef struct
                          descriptor has to know the connection it is allocated on */
   SQLINTEGER DescType;  /* SQL_ATTR_APP_ROW_DESC or SQL_ATTR_APP_PARAM_DESC */
   my_bool AppType;      /* Allocated by Application ? */
+  /* IRD only. Owns the names of the columns, that records refer to. Created when the 1st record is set, recycled for each
+     new result, deleted with the descriptor */
+  mariadb::ChunkArena *NamesArena;
 } MADB_Desc;
 
 struct st_ma_stmt_methods;

@@ -96,6 +96,9 @@ SET(MARIADB_CPPMINI_HEADERS
                           cppmini/class/pimpls.h
                           cppmini/class/Protocol.h
 			  cppmini/class/StoredResults.h
+			  cppmini/class/ChunkArena.h
+			  cppmini/class/RowsCache.h
+			  cppmini/class/ResultBind.h
                           cppmini/class/lru/lrucache.h
                           cppmini/class/lru/pscache.h
                           cppmini/interface/PreparedStatement.h

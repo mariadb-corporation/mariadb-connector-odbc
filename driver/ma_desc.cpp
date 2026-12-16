@@ -140,7 +140,6 @@ SQLRETURN MADB_DescFree(MADB_Desc *Desc, my_bool RecordsOnly)
  
     if (Desc->DescType == MADB_DESC_IRD)
     {
-      MADB_FREE(Record->NamesBuffer);
       MADB_FREE(Record->BaseCatalogName);
     }
   }
@@ -168,47 +167,40 @@ if (Desc->AppType)
 }
 
 if (!RecordsOnly)
-MADB_FREE(Desc);
+{
+  delete Desc->NamesArena;
+  MADB_FREE(Desc);
+}
 return SQL_SUCCESS;
 }
 /* }}} */
 
 /* {{{ MADB_SetIrdRecordNames
-       Copies all names of the column to the single buffer owned by the record. That is 1 allocation per column
-       instead of the allocation for each name. The buffer is re-used if the record already has one. */
-static my_bool MADB_SetIrdRecordNames(MADB_DescRecord *Record, const MYSQL_FIELD *Field)
+       Copies all names of the column to the names arena of the IRD. The arena is recycled for each new result (see
+       MADB_DescSetIrdMetadata), so after the 1st execution that does not take any allocation */
+static my_bool MADB_SetIrdRecordNames(MADB_Desc *Ird, MADB_DescRecord *Record, const MYSQL_FIELD *Field)
 {
-  const char *Src[]= {Field->db, Field->table, Field->name, Field->org_table, Field->org_name};
-  const char **Dst[]= {const_cast<const char**>(&Record->CatalogName), const_cast<const char**>(&Record->TableName), &Record->ColumnName,
-                       const_cast<const char**>(&Record->BaseTableName), const_cast<const char**>(&Record->BaseColumnName)};
-  const std::size_t Count= sizeof(Src)/sizeof(Src[0]);
-  std::size_t Len[Count], Total= 0;
-
-  for (std::size_t i= 0; i < Count; ++i)
+  if (Ird->NamesArena == nullptr)
   {
-    Len[i]= Src[i] != nullptr ? strlen(Src[i]) + 1 : 0;
-    Total+= Len[i];
+    Ird->NamesArena= new (std::nothrow) mariadb::ChunkArena();
+    if (Ird->NamesArena == nullptr)
+    {
+      return 1;
+    }
   }
+  mariadb::ChunkArena &Arena= *Ird->NamesArena;
 
-  char *Buffer= static_cast<char*>(MADB_REALLOC(Record->NamesBuffer, Total > 0 ? Total : 1));
-  if (Buffer == nullptr)
+  try
+  {
+    Record->CatalogName=    Field->db       != nullptr ? Arena.copyz(Field->db)       : nullptr;
+    Record->TableName=      Field->table    != nullptr ? Arena.copyz(Field->table)    : nullptr;
+    Record->ColumnName=     Field->name     != nullptr ? Arena.copyz(Field->name)     : nullptr;
+    Record->BaseTableName=  Field->org_table!= nullptr ? Arena.copyz(Field->org_table): nullptr;
+    Record->BaseColumnName= Field->org_name != nullptr ? Arena.copyz(Field->org_name) : nullptr;
+  }
+  catch (std::bad_alloc&)
   {
     return 1;
-  }
-  Record->NamesBuffer= Buffer;
-
-  for (std::size_t i= 0; i < Count; ++i)
-  {
-    if (Src[i] != nullptr)
-    {
-      memcpy(Buffer, Src[i], Len[i]);
-      *Dst[i]= Buffer;
-      Buffer+= Len[i];
-    }
-    else
-    {
-      *Dst[i]= nullptr;
-    }
   }
   return 0;
 }
@@ -229,7 +221,7 @@ MADB_SetIrdRecord(MADB_Stmt *Stmt, MADB_DescRecord *Record, const MYSQL_FIELD *F
 
   mariadb_get_infov(Stmt->Connection->mariadb, MARIADB_CONNECTION_MARIADB_CHARSET_INFO, (void*)&cs);
 
-  if (MADB_SetIrdRecordNames(Record, Field))
+  if (MADB_SetIrdRecordNames(Stmt->Ird, Record, Field))
   {
     return 1;
   }
@@ -368,6 +360,11 @@ MADB_DescSetIrdMetadata(MADB_Stmt *Stmt, const MYSQL_FIELD *Fields, unsigned int
 
   /* Perhaps we should call routine that does SQL_CLOSE here */
   Stmt->Ird->Header.Count= 0;
+  /* All records are filled again below, so the names of the previous result are not needed */
+  if (Stmt->Ird->NamesArena != nullptr)
+  {
+    Stmt->Ird->NamesArena->rewind();
+  }
 
   for (i= 0; i < (SQLSMALLINT)NumFields; i++)
   {
