@@ -570,7 +570,7 @@ SQLRETURN MADB_StmtStatistics(MADB_Stmt *Stmt, char *CatalogName, SQLSMALLINT Na
   /* Empty schema name means tables w/out schema. We could get here only if it is empty string, otherwise the error would have been already thrown */
   if (SchemaName != NULL)
   {
-    strncpy(p, "WHERE 0", sizeof(StmtStr) - (p - StmtStr));
+    memcpy(p, "WHERE 0", sizeof("WHERE 0"));
   }
   else
   {
@@ -596,7 +596,7 @@ SQLRETURN MADB_StmtStatistics(MADB_Stmt *Stmt, char *CatalogName, SQLSMALLINT Na
 
     /* To make PRIMARY to appear before all othe unique indexes we could add , INDEX_NAME!='PRIMARY' after NON_UNIQUE. But
       that would break specs, how the rs should be ordered */
-    strncpy(p, "ORDER BY NON_UNIQUE, INDEX_NAME, ORDINAL_POSITION", sizeof(StmtStr) - (p - StmtStr));
+    memcpy(p, "ORDER BY NON_UNIQUE, INDEX_NAME, ORDINAL_POSITION", sizeof("ORDER BY NON_UNIQUE, INDEX_NAME, ORDINAL_POSITION"));
   }
 
   ret= Stmt->Methods->ExecDirect(Stmt, StmtStr, SQL_NTS);

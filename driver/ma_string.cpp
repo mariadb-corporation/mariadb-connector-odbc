@@ -773,7 +773,10 @@ void StreamWstring(MADB_Stmt* Stmt, SQLUSMALLINT Offset, MADB_DescRecord* IrdRec
 }
 
 
+/* Copies len bytes, and returns pointer to the position after the copied. Terminating null is not copied(unless it is within len)
+   and nothing is written beyond len bytes */
 char * ma_strmov(char * dest, const char * src, size_t len)
 {
-  return strncpy(dest, src, len) + len;
+  memcpy(dest, src, len);
+  return dest + len;
 }
