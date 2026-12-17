@@ -19,11 +19,9 @@
 #ifndef _ma_helper_h_
 #define _ma_helper_h_
 
-void CloseMultiStatements(MADB_Stmt *Stmt);
 bool QueryIsPossiblyMultistmt(MADB_QUERY *Query);
 int  SqlRtrim(char *StmtStr, int Length);
 int MADB_KeyTypeCount(MADB_Dbc *Connection, const mariadb::bytes_view& CatalogName, const mariadb::bytes_view& TableName, int *PrimaryKeysCount, int *UniqueKeysCount);
-MYSQL_RES* MADB_ReadDefaultValues(MADB_Dbc *Dbc, const char *Catalog, const char *TableName);
 int MADB_GetDefaultType(int SQLDataType);
 void MADB_CopyOdbcTsToMadbTime(SQL_TIMESTAMP_STRUCT *Src, MYSQL_TIME *Dst);
 void MADB_CopyMadbTimeToOdbcTs(MYSQL_TIME *Src, SQL_TIMESTAMP_STRUCT *Dst);
