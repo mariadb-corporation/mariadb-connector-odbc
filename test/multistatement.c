@@ -1118,7 +1118,9 @@ ODBC_TEST(t_odbc521_colcount)
   ODBC521_DATE(3, 2023);
   CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
 
-  /* 3. SQLMoreResults: 4 columns -> 1 -> no columns(update count) -> 3 */
+  /* 3. SQLMoreResults: 4 columns -> 1 -> 3 -> no columns. The last one is the OK packet of CALL itself. If the server also sends
+     the update count of the UPDATE inside the procedure(depends on the server), it is one more result without columns,
+     between the 1 and the 3 columns ones */
   OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE IF EXISTS p_odbc521c");
   OK_SIMPLE_STMT(Stmt, "CREATE PROCEDURE p_odbc521c() "
                        "BEGIN "
@@ -1136,13 +1138,23 @@ ODBC_TEST(t_odbc521_colcount)
   CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
   ODBC521_DATE(1, 2024);
 
-  /* Update count - no columns */
   CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+  {
+    SQLSMALLINT colCount= -1;
 
-  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+    CHECK_STMT_RC(Stmt, SQLNumResultCols(Stmt, &colCount));
+    if (colCount == 0)
+    {
+      CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+    }
+  }
   CHECK_STMT_RC(Stmt, SQLFetch(Stmt));
   ODBC521_DATE(3, 2024);
   ODBC521_DATE(2, 2023);
+
+  /* The result without columns - the one of CALL, and then there is nothing */
+  CHECK_STMT_RC(Stmt, SQLMoreResults(Stmt));
+  EXPECT_STMT(Stmt, SQLMoreResults(Stmt), SQL_NO_DATA);
   CHECK_STMT_RC(Stmt, SQLFreeStmt(Stmt, SQL_CLOSE));
 
   OK_SIMPLE_STMT(Stmt, "DROP PROCEDURE p_odbc521c");
