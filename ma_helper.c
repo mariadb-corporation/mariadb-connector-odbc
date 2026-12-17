@@ -21,18 +21,40 @@
 
 #define MADB_FIELD_IS_BINARY(_field) ((_field)->charsetnr == BINARY_CHARSETNR)
 
-void CloseMultiStatements(MADB_Stmt *Stmt)
+/* Closes C/C statement handles of the multistatement query, and sets the closed pointers to NULL.
+   Since C/C 3.4(CONC-683) mysql_stmt_close() refuses to close - and does not free - a statement, if another statement of the
+   connection has a result, that has not been read yet(MYSQL_STMT_WAITING_USE_OR_STORE). The handle is leaked then. The statement
+   with such a result can be closed(that also flushes the result), thus those are closed first. */
+void CloseMultiStmtHandles(MYSQL_STMT **Stmts, unsigned int Count)
 {
   unsigned int i;
 
-  for (i=0; i < STMT_COUNT(Stmt->Query); ++i)
+  for (i= 0; i < Count; ++i)
   {
-    MDBUG_C_PRINT(Stmt->Connection, "-->closing %0x", Stmt->MultiStmts[i]);
-    if (Stmt->MultiStmts[i] != NULL)
+    enum mysql_stmt_state State= MYSQL_STMT_INITTED;
+
+    if (Stmts[i] != NULL && mysql_stmt_attr_get(Stmts[i], STMT_ATTR_STATE, &State) == 0 &&
+        State == MYSQL_STMT_WAITING_USE_OR_STORE)
     {
-      mysql_stmt_close(Stmt->MultiStmts[i]);
+      mysql_stmt_close(Stmts[i]);
+      Stmts[i]= NULL;
     }
   }
+  for (i= 0; i < Count; ++i)
+  {
+    if (Stmts[i] != NULL)
+    {
+      mysql_stmt_close(Stmts[i]);
+      Stmts[i]= NULL;
+    }
+  }
+}
+
+
+void CloseMultiStatements(MADB_Stmt *Stmt)
+{
+  MDBUG_C_PRINT(Stmt->Connection, "-->closing multistatement handles(%u)", STMT_COUNT(Stmt->Query));
+  CloseMultiStmtHandles(Stmt->MultiStmts, STMT_COUNT(Stmt->Query));
   MADB_FREE(Stmt->MultiStmts);
   Stmt->stmt= NULL;
 }

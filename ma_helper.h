@@ -19,6 +19,7 @@
 #ifndef _ma_helper_h_
 #define _ma_helper_h_
 
+void CloseMultiStmtHandles(MYSQL_STMT **Stmts, unsigned int Count);
 void CloseMultiStatements(MADB_Stmt *Stmt);
 MYSQL_STMT* MADB_NewStmtHandle(MADB_Stmt *Stmt);
 BOOL QueryIsPossiblyMultistmt(MADB_QUERY *Query);

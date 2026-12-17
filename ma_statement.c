@@ -490,18 +490,8 @@ SQLRETURN MADB_StmtFree(MADB_Stmt *Stmt, SQLUSMALLINT Option)
              thus leaving this for new version */
     if (QUERY_IS_MULTISTMT(Stmt->Query) && Stmt->MultiStmts)
     {
-      unsigned int i;
-      for (i= 0; i < STMT_COUNT(Stmt->Query); ++i)
-      {
-        /* This dirty hack allows to avoid crash in case stmt object was not allocated
-           TODO: The better place for this check would be where MultiStmts was not allocated
-           to avoid inconsistency(MultiStmtCount > 0 and MultiStmts is NULL */
-        if (Stmt->MultiStmts!= NULL && Stmt->MultiStmts[i] != NULL)
-        {
-          MDBUG_C_PRINT(Stmt->Connection, "-->closing %0x(%u)", Stmt->MultiStmts[i], i);
-          mysql_stmt_close(Stmt->MultiStmts[i]);
-        }
-      }
+      /* NULL pointers(statements that were not allocated) are skipped */
+      CloseMultiStmtHandles(Stmt->MultiStmts, STMT_COUNT(Stmt->Query));
       MADB_FREE(Stmt->MultiStmts);
       Stmt->MultiStmtNr= 0;
     }
